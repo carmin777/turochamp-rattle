@@ -21,5 +21,9 @@ best() { printf 'uci\nposition fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1\ngo %s\n' "$2" 
 for motor in fiel busca melhorada; do
   [ "$(best "$a" 'wtime 5000 btime 5000' $motor)" = "bestmove g6g7" ]
   echo "mate em 1 com relógio: $motor"
+  # Com o relógio zerado ainda tem que ver a dama solta. FEN impossível é recusada, sem cair.
+  printf 'position fen rnb1kbnr/ppp1pppp/8/3q4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 3\ngo wtime 0 btime 0\n' |
+    "$a" uci --motor $motor | grep -q 'bestmove e4d5'
+  printf 'position fen P3k3/8/8/8/8/8/8/4K3 w - - 0 1\nisready\n' | "$a" uci --motor $motor | grep -q readyok
 done
 diff <(printf 'uci\nposition startpos moves e2e4 e7e5\ngo\nquit\n' | "$a") <(printf 'uci\nposition startpos moves e2e4 e7e5\ngo\nquit\n' | "$b") && echo "igual: uci"

@@ -55,10 +55,16 @@ struct Clock<'a> {
     limits: Limits,
     stop: &'a AtomicBool,
     out: bool,
+    /// Falso até a primeira profundidade terminar. Ela leva poucos milésimos e nunca é
+    /// interrompida: sem ela, com o relógio no fim, sobraria o primeiro lance da lista.
+    ready: bool,
 }
 
 impl Clock<'_> {
     fn check(&mut self, nodes: u64) -> bool {
+        if !self.ready {
+            return false;
+        }
         self.out = self.out
             || self.stop.load(Relaxed)
             || self.limits.nodes.is_some_and(|n| nodes >= n)
@@ -68,7 +74,7 @@ impl Clock<'_> {
     fn deepen(&mut self, nodes: u64, depth: u32) -> bool {
         depth <= self.limits.depth.unwrap_or(60).min(60)
             && !self.check(nodes)
-            && self.limits.soft.is_none_or(|s| self.start.elapsed() < s)
+            && (!self.ready || self.limits.soft.is_none_or(|s| self.start.elapsed() < s))
     }
 }
 
@@ -225,7 +231,7 @@ pub fn busca(pos: &Position, history: &[u64], limits: Limits, stop: &AtomicBool,
     let leaf = Search { nodes: 0, me: pos.side, full_plies: 0, mate_step: 1.0 };
     let mut s = Deep {
         leaf,
-        clock: Clock { start: Instant::now(), limits, stop, out: false },
+        clock: Clock { start: Instant::now(), limits, stop, out: false, ready: false },
         tt: vec![Entry { key: 0, value: 0.0, mv: NONE, depth: 0, bound: 255 }; 1 << TT_BITS],
         keys: with_current(history, pos),
         nodes: 0,
@@ -269,6 +275,7 @@ pub fn busca(pos: &Position, history: &[u64], limits: Limits, stop: &AtomicBool,
             .unwrap().0;
         done = Outcome { mv: roots[pick].0, depth: plies, nodes: s.nodes + s.leaf.nodes, score: ratio_score(best), ratio: best };
         info(&done);
+        s.clock.ready = true;
         roots[..=pick].rotate_right(1);
         if best.abs() > MATE - plies as f64 - 1.0 && best.abs() >= MATE - 60.0 {
             break;
@@ -564,7 +571,7 @@ impl Modern<'_> {
 pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, weight: i32, stop: &AtomicBool, info: &mut dyn FnMut(&Outcome)) -> Option<Outcome> {
     let mut p = pos.clone();
     let mut s = Modern {
-        clock: Clock { start: Instant::now(), limits, stop, out: false },
+        clock: Clock { start: Instant::now(), limits, stop, out: false, ready: false },
         tt: vec![Entry { key: 0, value: 0, mv: NONE, depth: 0, bound: 255 }; 1 << TT_BITS],
         keys: with_current(history, pos),
         nodes: 0,
@@ -590,6 +597,7 @@ pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, weight: i32, s
         };
         done = Outcome { mv: s.root, depth, nodes: s.nodes, score, ratio: 0.0 };
         info(&done);
+        s.clock.ready = true;
         if v.abs() > MATED - 200 && MATED - v.abs() <= depth as i32 {
             break;
         }

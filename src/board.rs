@@ -197,8 +197,14 @@ impl Position {
                     if !(0..8).contains(&f) || !(0..8).contains(&r) {
                         return Err("FEN fora do tabuleiro".into());
                     }
+                    if k == PAWN && (r == 0 || r == 7) {
+                        return Err("peão na primeira ou na última fileira".into());
+                    }
                     let c = if ch.is_ascii_uppercase() { WHITE } else { BLACK };
                     let s = (r * 8 + f) as u8;
+                    if k == KING && p.king[c as usize] != 64 {
+                        return Err("mais de um rei da mesma cor".into());
+                    }
                     p.sq[s as usize] = piece(c, k);
                     p.mat[c as usize] += VALUE[k as usize];
                     if k == KING {
@@ -225,7 +231,24 @@ impl Position {
                 _ => 0,
             };
         }
-        p.ep = parse_sq(parts[3]);
+        // Direito de roque sem rei ou torre no lugar não vale.
+        for (bit, k, rook, c) in [(1, 4, 7, WHITE), (2, 4, 0, WHITE), (4, 60, 63, BLACK), (8, 60, 56, BLACK)] {
+            if p.sq[k] != piece(c, KING) || p.sq[rook] != piece(c, ROOK) {
+                p.castling &= !bit;
+            }
+        }
+        // O alvo en passant só vale logo atrás de um peão adversário que acabou de andar duas casas.
+        p.ep = match parse_sq(parts[3]) {
+            Some(s) if s / 8 == if p.side == WHITE { 5 } else { 2 } => {
+                let (pawn, from) = if p.side == WHITE { (s - 8, s + 8) } else { (s + 8, s - 8) };
+                let ok = p.sq[pawn as usize] == piece(p.side ^ 1, PAWN) && p.sq[s as usize] == 0 && p.sq[from as usize] == 0;
+                if ok { Some(s) } else { None }
+            }
+            _ => None,
+        };
+        if p.in_check(p.side ^ 1) {
+            return Err("o lado que não joga está em xeque".into());
+        }
         if let Some(h) = parts.get(4) {
             p.halfmove = h.parse().unwrap_or(0);
         }
