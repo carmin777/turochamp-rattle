@@ -361,6 +361,36 @@ impl Position {
         n
     }
 
+    /// O tipo da peça de menor valor da cor `by` que ataca `s`, na ordem peão, cavalo, bispo, torre, dama, rei.
+    pub fn least_attacker(&self, s: u8, by: u8) -> Option<u8> {
+        if self.attackers(s, by, true) > self.attackers(s, by, false) {
+            return Some(PAWN);
+        }
+        let t = tables();
+        if t.knight[s as usize].iter().any(|&x| self.sq[x as usize] == piece(by, KNIGHT)) {
+            return Some(KNIGHT);
+        }
+        let mut least = None;
+        for d in 0..8 {
+            let slider = if d < 4 { ROOK } else { BISHOP };
+            for &x in &t.rays[d][s as usize] {
+                let p = self.sq[x as usize];
+                if p == 0 {
+                    continue;
+                }
+                let k = kind(p);
+                if color(p) == by && (k == slider || k == QUEEN) && least.is_none_or(|l| k < l) {
+                    least = Some(k);
+                }
+                break;
+            }
+        }
+        if least.is_none() && t.king[s as usize].iter().any(|&x| self.sq[x as usize] == piece(by, KING)) {
+            least = Some(KING);
+        }
+        least
+    }
+
     /// Lances de uma peça de longo alcance de `me` em `s` na direção `d`; captura conta 2.
     pub fn ray_mobility(&self, d: usize, s: u8, me: u8) -> u32 {
         let t = tables();

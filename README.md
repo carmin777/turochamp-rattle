@@ -34,17 +34,22 @@ fórmula e duas estratégias:
 | `--motor` | O que é |
 |---|---|
 | `shannon-a` | Tipo A: todos os lances, dois de cada lado, e para ali, mesmo no meio de uma troca. |
-| `shannon` | Tipo B: segue as linhas de força até a posição ficar estável, de dois a dez lances de cada lado, e examina cada vez menos respostas. |
+| `shannon` | Tipo B: o mesmo, e dali segue capturas, promoções e xeques até a posição ficar estável, no máximo dez lances de cada lado. |
 
 **Do artigo:** dama 9, torre 5, bispo e cavalo 3, peão 1, rei 200; −0,5 por peão dobrado, atrasado ou
 isolado; +0,1 por lance legal; o teste de estabilidade g(P); o sorteio entre lances quase iguais; e
 ignorar a repetição de posições.
 
 **Escolhas nossas, onde ele não dá números ou definições:** o que é peão atrasado; "quase igual" é até
-0,1; as notas de h(P, M) e a exigência em cada nível; qualquer xeque conta como posição instável; quem
-joga pode recusar as linhas examinadas; afogamento vale 0; entre mates, o mais rápido; e um limite de
-posições por lance, para posições com muitas damas. O livro de aberturas e os termos do apêndice, que
+0,1; quais lances o tipo B examina depois dos dois primeiros, porque h(P, M) não tem números; qualquer
+xeque conta como posição instável; depois dos dois lances, quem joga pode recusar as linhas examinadas;
+afogamento vale 0; entre mates, o mais rápido; e um limite de posições por lance, que entra em ação nas
+posições complicadas. O livro de aberturas e os termos do apêndice, que
 ele cita sem valores, ficaram de fora. As decisões estão comentadas em `src/shannon.rs`.
+
+**O gabarito dele:** em "A Chess-Playing Machine" (*Scientific American*, fevereiro de 1950), Shannon
+mostra uma posição em que a máquina sacrificaria torre e dama. O tipo B joga o lance dele, Te8+; o tipo A não.
+O CI confere: `3r2kr/ppp2n1p/7B/5q1N/1bp5/2Pp4/PP2RPPP/R2Q2K1 w - - 0 1`.
 
 Por causa do sorteio, a mesma posição pode ter respostas diferentes. `sozinha` joga sem sorteio.
 

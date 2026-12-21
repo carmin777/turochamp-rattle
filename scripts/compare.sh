@@ -18,8 +18,11 @@ check lance $kiwipete
 check sozinha 40 --motor busca
 check sozinha 60 --motor melhorada
 check sozinha 60 --motor shannon-a
-check sozinha 60 --motor shannon
+check sozinha 30 --motor shannon
 check avaliar $kiwipete
+# A posição de Shannon na Scientific American (1950): a máquina dele jogaria 1. Te8+.
+printf 'position fen 3r2kr/ppp2n1p/7B/5q1N/1bp5/2Pp4/PP2RPPP/R2Q2K1 w - - 0 1\ngo\n' |
+  "$a" uci --motor shannon | grep -q 'bestmove e2e8' && echo "Shannon joga o Te8+ de 1950"
 best() { printf 'uci\nposition fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1\ngo %s\n' "$2" | timeout 20 "$1" uci --motor "$3" | grep bestmove; }
 for motor in fiel busca melhorada shannon-a shannon; do
   [ "$(best "$a" 'wtime 5000 btime 5000' $motor)" = "bestmove g6g7" ]

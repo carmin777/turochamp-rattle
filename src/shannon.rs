@@ -20,15 +20,15 @@ const MOST: u32 = 20;
 /// Escolha nossa: "nearly equal" é até 0,1, o peso de um único lance de mobilidade.
 const NEARLY_EQUAL: i32 = 10;
 
-/// Escolha nossa: posições examinadas por primeiro lance antes de parar de estender as linhas. Só pesa
-/// em posições com trocas demais (várias damas), onde dez lances de cada lado não acabariam nunca.
-const PATIENCE: u64 = 20_000;
+/// Escolha nossa: posições examinadas por primeiro lance antes de parar de estender as linhas, que então
+/// valem como no tipo A. Sem isso, os xeques seguidos em posições abertas levariam minutos.
+const PATIENCE: u64 = 10_000;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Kind {
     /// Todos os lances, até dois de cada lado, e para.
     A,
-    /// Todos os primeiros lances, depois cada vez menos, até a posição ficar estável.
+    /// O mesmo, e daí segue os lances de força até a posição ficar estável.
     B,
 }
 
@@ -103,25 +103,6 @@ pub fn evaluate(p: &mut Position) -> i32 {
     v - 50 * (weak_pawns(p, me) - weak_pawns(p, opp)) + 10 * (mobility(p, me) - mobility(p, opp))
 }
 
-/// O menor valor entre as peças de `by` que atacam `s`.
-fn cheapest_attacker(p: &Position, s: u8, by: u8) -> i32 {
-    let mut least = INF;
-    if p.attackers(s, by, true) > p.attackers(s, by, false) {
-        return WORTH[PAWN as usize];
-    }
-    let mut q = p.clone();
-    q.side = by;
-    q.ep = None;
-    let mut moves = Vec::with_capacity(64);
-    q.gen_pseudo(&mut moves);
-    for m in moves {
-        if m.to == s && m.is_capture() {
-            least = least.min(WORTH[kind(p.sq[m.from as usize]) as usize]);
-        }
-    }
-    least
-}
-
 /// g(P) = 1 "if any piece is attacked by a piece of lower value or by more pieces than defences or if any
 /// check exists on a square controlled by the opponent". Escolha nossa: qualquer xeque é instável,
 /// porque a seção 6 critica parar a conta "even though it or the opponent be in check".
@@ -136,57 +117,18 @@ pub fn unstable(p: &Position) -> bool {
         }
         let (c, foe) = (color(pc), color(pc) ^ 1);
         let n = p.attackers(s, foe, true);
-        if n > 0 && (n > p.attackers(s, c, true) || cheapest_attacker(p, s, foe) < WORTH[kind(pc) as usize]) {
+        if n > 0 && (n > p.attackers(s, c, true) || p.least_attacker(s, foe).is_some_and(|k| WORTH[k as usize] < WORTH[kind(pc) as usize])) {
             return true;
         }
     }
     false
 }
 
-/// h(P, M), de 1 a 4. O artigo pede valores altos para xeques, capturas, ataques e desenvolvimento,
-/// médios para defesa e baixos para o resto, sem dar números. Escolha nossa:
-/// 4 xeque, captura ou promoção; 3 ataque ou desenvolvimento; 2 defesa; 1 o resto.
-/// `q` é a posição depois do lance.
-pub fn worth_exploring(p: &Position, m: Move, q: &Position) -> u32 {
-    let me = p.side;
-    if m.is_capture() || m.promo != 0 || q.in_check(me ^ 1) {
-        return 4;
-    }
-    let k = kind(p.sq[m.from as usize]);
-    let home = if me == WHITE { 0 } else { 7 };
-    if m.is_castle() || ((k == KNIGHT || k == BISHOP) && m.from / 8 == home && m.to / 8 != home) {
-        return 3;
-    }
-    let mut defends = p.attacked(m.from, me ^ 1) && !q.attacked(m.to, me ^ 1);
-    for s in 0..64u8 {
-        let pc = q.sq[s as usize];
-        if pc == 0 || s == m.to {
-            continue;
-        }
-        let c = color(pc);
-        // O lance passou a atacar ou a defender esta peça?
-        if q.attackers(s, me, true) <= p.attackers(s, me, true) {
-            continue;
-        }
-        if c != me && (WORTH[kind(pc) as usize] > WORTH[k as usize] || !q.attacked(s, c)) {
-            return 3;
-        }
-        if c == me && q.attacked(s, me ^ 1) {
-            defends = true;
-        }
-    }
-    if defends { 2 } else { 1 }
-}
+/// Marca de lance quieto, antes de ordenar.
+const QUIET: i32 = -INF;
 
-/// "As it gets further into the variation the requirements on h are set higher": todos os primeiros
-/// lances, "only the more forceful replies, etc.". Os números são escolha nossa.
-fn requirement(ply: u32) -> u32 {
-    match ply {
-        0 => 1,
-        1 | 2 => 2,
-        3 => 3,
-        _ => 4,
-    }
+fn slot(m: Move) -> usize {
+    m.from as usize * 64 + m.to as usize
 }
 
 struct Search {
@@ -194,7 +136,15 @@ struct Search {
     nodes: u64,
     /// Com tantas posições examinadas, as linhas deixam de ser estendidas.
     tired: u64,
+    /// Os lances quietos que mais cortaram, por casa de saída e chegada, e os últimos de cada nível.
+    /// Só mudam a ordem do exame, não o valor.
+    history: Vec<i32>,
+    killers: [Option<Move>; MOST as usize + 1],
+    /// Valores já calculados: chave (posição e nível), valor e tipo (0 exato, 1 pelo menos, 2 no máximo).
+    known: Vec<(u64, i32, u8)>,
 }
+
+const KNOWN: usize = 1 << 18;
 
 impl Search {
     /// Minimax (a fórmula (1) do artigo) com poda alfa-beta, que não muda o resultado.
@@ -212,33 +162,35 @@ impl Search {
         if ply >= LEAST && (self.kind == Kind::A || ply >= MOST || self.nodes >= self.tired || !unstable(p)) {
             return evaluate(p);
         }
+        // A mesma posição no mesmo nível tem o mesmo valor; perto dos 50 lances a contagem também importa.
+        let fifty = if p.halfmove >= 80 { p.halfmove as u64 + 1 } else { 0 };
+        let key = (crate::moderna::hash(p) ^ (fifty << 8 | ply as u64)).wrapping_mul(0x9E3779B97F4A7C15) | 1;
+        let place = (key >> 40) as usize % KNOWN;
+        let (k, v, bound) = self.known[place];
+        if k == key && (bound == 0 || (bound == 1 && v >= beta) || (bound == 2 && v <= alpha)) {
+            return v;
+        }
+        let low = alpha;
         let mut best = -INF;
         let mut skipped = false;
         let mut chosen: Vec<(i32, Move)> = Vec::with_capacity(48);
-        let all = self.kind == Kind::A || check;
+        // h(P, M): o artigo pede valores altos para lances de força e exigência crescente, sem números.
+        // Escolha nossa: todos os lances nos dois primeiros de cada lado; depois só capturas, promoções
+        // e xeques, e todas as saídas de um xeque.
+        let all = ply < LEAST || check;
         for m in p.legal_moves() {
             let gain = if m.is_capture() || m.promo != 0 {
                 10 * (WORTH[kind(p.sq[m.to as usize]) as usize] + WORTH[m.promo as usize]) - WORTH[kind(p.sq[m.from as usize]) as usize]
             } else {
-                -INF
+                QUIET
             };
-            if !all {
-                // Depois do mínimo só contam os lances de força: não precisa medir os outros.
-                if requirement(ply) == 4 && gain == -INF {
-                    let u = p.make(m);
-                    let gives = p.in_check(p.side);
-                    p.unmake(u);
-                    if !gives {
-                        skipped = true;
-                        continue;
-                    }
-                } else if requirement(ply) < 4 {
-                    let mut q = p.clone();
-                    q.make(m);
-                    if worth_exploring(p, m, &q) < requirement(ply) {
-                        skipped = true;
-                        continue;
-                    }
+            if !all && gain == QUIET {
+                let u = p.make(m);
+                let gives = p.in_check(p.side);
+                p.unmake(u);
+                if !gives {
+                    skipped = true;
+                    continue;
                 }
             }
             chosen.push((gain, m));
@@ -252,16 +204,30 @@ impl Search {
             }
             alpha = alpha.max(best);
         }
+        for x in chosen.iter_mut() {
+            if x.0 == QUIET {
+                x.0 = if self.killers[ply as usize] == Some(x.1) { -1 } else { self.history[slot(x.1)] - INF };
+            }
+        }
         chosen.sort_by_key(|x| -x.0);
-        for (_, m) in chosen {
+        for (gain, m) in chosen {
             let u = p.make(m);
             let v = -self.value(p, ply + 1, -beta, -alpha);
             p.unmake(u);
             best = best.max(v);
             alpha = alpha.max(v);
             if alpha >= beta {
+                if gain < 0 {
+                    self.killers[ply as usize] = Some(m);
+                    let h = &mut self.history[slot(m)];
+                    *h = (*h + 1).min(INF / 2);
+                }
                 break;
             }
+        }
+        // Cortado pelo limite de posições, o valor não serve para os outros primeiros lances.
+        if self.kind == Kind::A || self.nodes < self.tired {
+            self.known[place] = (key, best, if best >= beta { 1 } else if best <= low { 2 } else { 0 });
         }
         best
     }
@@ -271,11 +237,17 @@ impl Search {
 /// it chooses from them at random": `seed` decide qual.
 pub fn choose(pos: &Position, kind: Kind, seed: u64) -> Option<Outcome> {
     let mut p = pos.clone();
-    let mut s = Search { kind, nodes: 0, tired: 0 };
+    let mut s = Search { kind, nodes: 0, tired: 0, history: vec![0; 4096], killers: [None; MOST as usize + 1], known: vec![(0, 0, 0); KNOWN] };
     let mut found: Vec<(Move, i32)> = Vec::new();
     let mut best = -INF;
     let mut moves = p.legal_moves();
-    moves.sort_by_key(|m| !m.is_capture());
+    // Os que dão a melhor posição de imediato vêm primeiro.
+    moves.sort_by_cached_key(|&m| {
+        let u = p.make(m);
+        let v = evaluate(&mut p);
+        p.unmake(u);
+        v
+    });
     for m in moves {
         s.tired = s.nodes + PATIENCE;
         let u = p.make(m);
