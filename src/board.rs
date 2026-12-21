@@ -78,6 +78,35 @@ struct Tables {
     king: Vec<Vec<u8>>,
     /// rays[dir][sq]: 0..4 torre (N, S, L, O), 4..8 bispo.
     rays: Vec<Vec<Vec<u8>>>,
+    /// As mesmas casas como mapas de bits (bit = casa).
+    knight_bits: [u64; 64],
+    king_bits: [u64; 64],
+    ray_bits: [[u64; 64]; 8],
+    /// pawn_bits[cor][casa]: de onde um peão dessa cor ataca a casa.
+    pawn_bits: [[u64; 64]; 2],
+    /// zobrist[peça][casa]; a linha 0 guarda vez, roque e en passant.
+    zobrist: [[u64; 64]; 16],
+}
+
+/// As direções em que a casa mais próxima é a de número menor.
+const DOWN: [bool; 8] = [false, true, false, true, false, true, false, true];
+
+fn bits(v: &[u8]) -> u64 {
+    v.iter().fold(0, |b, &s| b | 1 << s)
+}
+
+/// Números fixos para a chave das posições (SplitMix64).
+fn zobrist() -> [[u64; 64]; 16] {
+    let mut x = 0x1952_1953_1948_2004u64;
+    let mut t = [[0; 64]; 16];
+    for v in t.iter_mut().flatten() {
+        x = x.wrapping_add(0x9E3779B97F4A7C15);
+        let mut y = x;
+        y = (y ^ (y >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        y = (y ^ (y >> 27)).wrapping_mul(0x94D049BB133111EB);
+        *v = y ^ (y >> 31);
+    }
+    t
 }
 
 const DIRS: [(i32, i32); 8] = [(0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)];
@@ -95,9 +124,9 @@ fn tables() -> &'static Tables {
     static T: OnceLock<Tables> = OnceLock::new();
     T.get_or_init(|| {
         let kn = [(1, 2), (2, 1), (2, -1), (1, -2), (-1, -2), (-2, -1), (-2, 1), (-1, 2)];
-        let knight = (0..64).map(|s| jumps(s, &kn)).collect();
-        let king = (0..64).map(|s| jumps(s, &DIRS)).collect();
-        let rays = DIRS
+        let knight: Vec<Vec<u8>> = (0..64).map(|s| jumps(s, &kn)).collect();
+        let king: Vec<Vec<u8>> = (0..64).map(|s| jumps(s, &DIRS)).collect();
+        let rays: Vec<Vec<Vec<u8>>> = DIRS
             .iter()
             .map(|&(df, dr)| {
                 (0..64)
@@ -114,7 +143,14 @@ fn tables() -> &'static Tables {
                     .collect()
             })
             .collect();
-        Tables { knight, king, rays }
+        let knight_bits = std::array::from_fn(|s| bits(&knight[s]));
+        let king_bits = std::array::from_fn(|s| bits(&king[s]));
+        let ray_bits = std::array::from_fn(|d| std::array::from_fn(|s| bits(&rays[d][s])));
+        let pawn_bits = [
+            std::array::from_fn(|s| bits(&jumps(s as i32, &[(-1, -1), (1, -1)]))),
+            std::array::from_fn(|s| bits(&jumps(s as i32, &[(-1, 1), (1, 1)]))),
+        ];
+        Tables { knight, king, rays, knight_bits, king_bits, ray_bits, pawn_bits, zobrist: zobrist() }
     })
 }
 
@@ -133,7 +169,12 @@ fn castle_mask(s: u8) -> u8 {
 
 #[derive(Clone, Debug)]
 pub struct Position {
+    /// Só `put` escreve aqui, para os mapas de bits acompanharem.
     pub sq: [u8; 64],
+    /// Casas de cada peça, casas de cada cor e a parte das peças na chave da posição.
+    by_piece: [u64; 16],
+    by_color: [u64; 2],
+    placed: u64,
     pub side: u8,
     /// bits: 1 = K branco, 2 = D branco, 4 = K preto, 8 = D preto.
     pub castling: u8,
@@ -156,6 +197,25 @@ pub struct Undo {
 
 pub const START_FEN: &str = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
+/// As casas de um mapa de bits, da menor para a maior.
+pub struct Squares(u64);
+
+pub fn squares(b: u64) -> Squares {
+    Squares(b)
+}
+
+impl Iterator for Squares {
+    type Item = u8;
+    fn next(&mut self) -> Option<u8> {
+        if self.0 == 0 {
+            return None;
+        }
+        let s = self.0.trailing_zeros() as u8;
+        self.0 &= self.0 - 1;
+        Some(s)
+    }
+}
+
 impl Position {
     pub fn startpos() -> Position {
         Position::from_fen(START_FEN).unwrap()
@@ -167,7 +227,7 @@ impl Position {
             return Err("FEN incompleta".into());
         }
         let mut p = Position {
-            sq: [0; 64],
+            sq: [0; 64], by_piece: [0; 16], by_color: [0; 2], placed: 0,
             side: WHITE,
             castling: 0,
             ep: None,
@@ -205,7 +265,7 @@ impl Position {
                     if k == KING && p.king[c as usize] != 64 {
                         return Err("mais de um rei da mesma cor".into());
                     }
-                    p.sq[s as usize] = piece(c, k);
+                    p.put(s, piece(c, k));
                     p.mat[c as usize] += VALUE[k as usize];
                     if k == KING {
                         p.king[c as usize] = s;
@@ -312,133 +372,120 @@ impl Position {
         self.attackers(s, by, true) > 0
     }
 
+    /// Põe a peça (ou 0) na casa.
+    #[inline]
+    pub fn put(&mut self, s: u8, pc: u8) {
+        let (z, bit, old) = (&tables().zobrist, 1u64 << s, self.sq[s as usize]);
+        if old != 0 {
+            self.by_piece[old as usize] ^= bit;
+            self.by_color[color(old) as usize] ^= bit;
+            self.placed ^= z[old as usize][s as usize];
+        }
+        if pc != 0 {
+            self.by_piece[pc as usize] ^= bit;
+            self.by_color[color(pc) as usize] ^= bit;
+            self.placed ^= z[pc as usize][s as usize];
+        }
+        self.sq[s as usize] = pc;
+    }
+
+    /// As casas das peças da cor `c`, em ordem.
+    pub fn squares(&self, c: u8) -> Squares {
+        Squares(self.by_color[c as usize])
+    }
+
+    /// Mapa de bits das peças do tipo `k` da cor `c`.
+    #[inline]
+    pub fn pieces(&self, c: u8, k: u8) -> u64 {
+        self.by_piece[piece(c, k) as usize]
+    }
+
+    /// Chave da posição. O alvo en passant só conta se houver um peão ao lado para capturar.
+    pub fn hash(&self) -> u64 {
+        let t = tables();
+        let z = &t.zobrist[0];
+        let mut h = self.placed ^ z[self.castling as usize] ^ if self.side == BLACK { z[16] } else { 0 };
+        if let Some(e) = self.ep {
+            if t.pawn_bits[self.side as usize][e as usize] & self.by_piece[piece(self.side, PAWN) as usize] != 0 {
+                h ^= z[20 + e as usize % 8];
+            }
+        }
+        h
+    }
+
+    /// As casas que uma peça em `s` alcança na direção `d`, até a primeira ocupada, inclusive.
+    #[inline]
+    fn reach(&self, t: &Tables, d: usize, s: u8) -> u64 {
+        let ray = t.ray_bits[d][s as usize];
+        let hit = ray & (self.by_color[0] | self.by_color[1]);
+        if hit == 0 {
+            return ray;
+        }
+        let first = if DOWN[d] { 63 - hit.leading_zeros() } else { hit.trailing_zeros() };
+        ray ^ t.ray_bits[d][first as usize]
+    }
+
+    /// As casas das peças da cor `by` que atacam `s` (sem raios X).
+    #[inline]
+    fn attackers_bits(&self, s: u8, by: u8, pawns: bool) -> u64 {
+        let t = tables();
+        let own = |k: u8| self.by_piece[piece(by, k) as usize];
+        let mut b = t.knight_bits[s as usize] & own(KNIGHT) | t.king_bits[s as usize] & own(KING);
+        if pawns {
+            b |= t.pawn_bits[by as usize][s as usize] & own(PAWN);
+        }
+        let (rook, bishop) = (own(ROOK) | own(QUEEN), own(BISHOP) | own(QUEEN));
+        for d in 0..8 {
+            let sliders = if d < 4 { rook } else { bishop };
+            if t.ray_bits[d][s as usize] & sliders != 0 {
+                b |= self.reach(t, d, s) & sliders;
+            }
+        }
+        b
+    }
+
     /// Quantas peças da cor `by` atacam `s` (sem raios X). `pawns = false` ignora os peões.
     pub fn attackers(&self, s: u8, by: u8, pawns: bool) -> u32 {
-        let t = tables();
-        let mut n = 0;
-        let (f, r) = (s % 8, s / 8);
-        if pawns {
-            let pw = piece(by, PAWN);
-            if by == WHITE && r >= 1 {
-                if f > 0 && self.sq[(s - 9) as usize] == pw {
-                    n += 1;
-                }
-                if f < 7 && self.sq[(s - 7) as usize] == pw {
-                    n += 1;
-                }
-            } else if by == BLACK && r <= 6 {
-                if f < 7 && self.sq[(s + 9) as usize] == pw {
-                    n += 1;
-                }
-                if f > 0 && self.sq[(s + 7) as usize] == pw {
-                    n += 1;
-                }
-            }
-        }
-        for &x in &t.knight[s as usize] {
-            if self.sq[x as usize] == piece(by, KNIGHT) {
-                n += 1;
-            }
-        }
-        for &x in &t.king[s as usize] {
-            if self.sq[x as usize] == piece(by, KING) {
-                n += 1;
-            }
-        }
-        for d in 0..8 {
-            let slider = if d < 4 { ROOK } else { BISHOP };
-            for &x in &t.rays[d][s as usize] {
-                let p = self.sq[x as usize];
-                if p == 0 {
-                    continue;
-                }
-                if color(p) == by && (kind(p) == slider || kind(p) == QUEEN) {
-                    n += 1;
-                }
-                break;
-            }
-        }
-        n
+        self.attackers_bits(s, by, pawns).count_ones()
     }
 
     /// O tipo da peça de menor valor da cor `by` que ataca `s`, na ordem peão, cavalo, bispo, torre, dama, rei.
     pub fn least_attacker(&self, s: u8, by: u8) -> Option<u8> {
-        if self.attackers(s, by, true) > self.attackers(s, by, false) {
-            return Some(PAWN);
-        }
-        let t = tables();
-        if t.knight[s as usize].iter().any(|&x| self.sq[x as usize] == piece(by, KNIGHT)) {
-            return Some(KNIGHT);
-        }
-        let mut least = None;
-        for d in 0..8 {
-            let slider = if d < 4 { ROOK } else { BISHOP };
-            for &x in &t.rays[d][s as usize] {
-                let p = self.sq[x as usize];
-                if p == 0 {
-                    continue;
-                }
-                let k = kind(p);
-                if color(p) == by && (k == slider || k == QUEEN) && least.is_none_or(|l| k < l) {
-                    least = Some(k);
-                }
-                break;
-            }
-        }
-        if least.is_none() && t.king[s as usize].iter().any(|&x| self.sq[x as usize] == piece(by, KING)) {
-            least = Some(KING);
-        }
-        least
+        let b = self.attackers_bits(s, by, true);
+        (PAWN..=KING).find(|&k| b & self.by_piece[piece(by, k) as usize] != 0)
     }
 
     /// Lances de uma peça de longo alcance de `me` em `s` na direção `d`; captura conta 2.
     pub fn ray_mobility(&self, d: usize, s: u8, me: u8) -> u32 {
-        let t = tables();
-        let mut n = 0;
-        for &x in &t.rays[d][s as usize] {
-            let q = self.sq[x as usize];
-            if q == 0 {
-                n += 1;
-            } else {
-                if color(q) != me {
-                    n += 2;
-                }
-                break;
-            }
-        }
-        n
+        let b = self.reach(tables(), d, s) & !self.by_color[me as usize];
+        b.count_ones() + (b & self.by_color[me as usize ^ 1]).count_ones()
     }
 
     /// Casas que uma peça do tipo `k` da cor `c` alcança a partir de `s`, com captura valendo 2,
     /// sem olhar xeques. A casa do rei adversário não conta.
     pub fn mobility(&self, s: u8, k: u8, c: u8) -> u32 {
         let t = tables();
-        let count = |to: u8| match self.sq[to as usize] {
-            0 => 1,
-            q if color(q) != c && kind(q) != KING => 2,
-            _ => 0,
-        };
-        match k {
-            KNIGHT => t.knight[s as usize].iter().map(|&x| count(x)).sum(),
-            KING => t.king[s as usize].iter().map(|&x| if self.attacked(x, c ^ 1) { 0 } else { count(x) }).sum(),
+        let mut b = match k {
+            KNIGHT => t.knight_bits[s as usize],
+            KING => t.king_bits[s as usize],
             _ => {
                 let dirs = match k {
                     ROOK => 0..4,
                     BISHOP => 4..8,
                     _ => 0..8,
                 };
-                let mut n = 0;
-                for d in dirs {
-                    for &x in &t.rays[d][s as usize] {
-                        n += count(x);
-                        if self.sq[x as usize] != 0 {
-                            break;
-                        }
-                    }
+                dirs.fold(0, |b, d| b | self.reach(t, d, s))
+            }
+        };
+        b &= !self.by_color[c as usize] & !self.by_piece[piece(c ^ 1, KING) as usize];
+        if k == KING {
+            for x in Squares(b) {
+                if self.attacked(x, c ^ 1) {
+                    b ^= 1 << x;
                 }
-                n
             }
         }
+        b.count_ones() + (b & self.by_color[c as usize ^ 1]).count_ones()
     }
 
     #[inline]
@@ -454,11 +501,8 @@ impl Position {
         let push = |out: &mut Vec<Move>, from: u8, to: u8, flags: u8| {
             out.push(Move { from, to, promo: 0, flags })
         };
-        for s in 0..64u8 {
+        for s in self.squares(me) {
             let p = self.sq[s as usize];
-            if p == 0 || color(p) != me {
-                continue;
-            }
             match kind(p) {
                 PAWN => {
                     let (dir, start, last): (i32, u8, u8) = if me == WHITE { (8, 1, 7) } else { (-8, 6, 0) };
@@ -526,7 +570,15 @@ impl Position {
                 }
             }
         }
-        // Roque
+        self.gen_castles(out);
+    }
+
+    fn gen_castles(&self, out: &mut Vec<Move>) {
+        let me = self.side;
+        let opp = me ^ 1;
+        let push = |out: &mut Vec<Move>, from: u8, to: u8, flags: u8| {
+            out.push(Move { from, to, promo: 0, flags })
+        };
         let (ks, qs, k0) = if me == WHITE { (1, 2, 4u8) } else { (4, 8, 60u8) };
         if self.castling & (ks | qs) != 0 && self.sq[k0 as usize] == piece(me, KING) && !self.attacked(k0, opp) {
             let e = |x: u8| self.sq[x as usize] == 0;
@@ -553,6 +605,114 @@ impl Position {
         }
     }
 
+    /// Só as capturas e as promoções a dama, na mesma ordem de `gen_pseudo`.
+    pub fn gen_captures(&self, out: &mut Vec<Move>) {
+        let t = tables();
+        let me = self.side;
+        let foes = self.by_color[me as usize ^ 1];
+        let last = if me == WHITE { 7 } else { 0 };
+        for s in self.squares(me) {
+            match kind(self.sq[s as usize]) {
+                PAWN => {
+                    let one = if me == WHITE { s + 8 } else { s - 8 };
+                    if one / 8 == last && self.sq[one as usize] == 0 {
+                        out.push(Move { from: s, to: one, promo: QUEEN, flags: 0 });
+                    }
+                    // De onde um peão adversário atacaria `s` é para onde este ataca.
+                    for to in Squares(t.pawn_bits[me as usize ^ 1][s as usize]) {
+                        if foes >> to & 1 != 0 {
+                            if to / 8 == last {
+                                for k in [QUEEN, KNIGHT, ROOK, BISHOP] {
+                                    out.push(Move { from: s, to, promo: k, flags: F_CAPTURE });
+                                }
+                            } else {
+                                out.push(Move { from: s, to, promo: 0, flags: F_CAPTURE });
+                            }
+                        } else if self.ep == Some(to) {
+                            out.push(Move { from: s, to, promo: 0, flags: F_CAPTURE | F_EP });
+                        }
+                    }
+                }
+                k @ (KNIGHT | KING) => {
+                    let (list, all) = if k == KNIGHT { (&t.knight, &t.knight_bits) } else { (&t.king, &t.king_bits) };
+                    if all[s as usize] & foes != 0 {
+                        for &to in &list[s as usize] {
+                            if foes >> to & 1 != 0 {
+                                out.push(Move { from: s, to, promo: 0, flags: F_CAPTURE });
+                            }
+                        }
+                    }
+                }
+                k => {
+                    let ds = match k {
+                        BISHOP => 4..8,
+                        ROOK => 0..4,
+                        _ => 0..8,
+                    };
+                    for d in ds {
+                        if t.ray_bits[d][s as usize] & foes != 0 {
+                            let hit = self.reach(t, d, s) & foes;
+                            if hit != 0 {
+                                out.push(Move { from: s, to: hit.trailing_zeros() as u8, promo: 0, flags: F_CAPTURE });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Quantos lances `gen_pseudo` daria para a cor `c`, sem montar a lista. En passant só para quem joga.
+    pub fn move_count(&self, c: u8) -> i32 {
+        let t = tables();
+        let (own, foes) = (self.by_color[c as usize], self.by_color[c as usize ^ 1]);
+        let empty = !(own | foes);
+        let pawns = self.pieces(c, PAWN);
+        let mut n = 0;
+        for k in [KNIGHT, BISHOP, ROOK, QUEEN, KING] {
+            for s in Squares(self.pieces(c, k)) {
+                let b = match k {
+                    KNIGHT => t.knight_bits[s as usize],
+                    KING => t.king_bits[s as usize],
+                    BISHOP => (4..8).fold(0, |b, d| b | self.reach(t, d, s)),
+                    ROOK => (0..4).fold(0, |b, d| b | self.reach(t, d, s)),
+                    _ => (0..8).fold(0, |b, d| b | self.reach(t, d, s)),
+                };
+                n += (b & !own).count_ones();
+            }
+        }
+        // Peões em bloco: um passo, dois passos e as duas capturas. Cada promoção são quatro lances.
+        const A: u64 = 0x0101_0101_0101_0101;
+        let (one, two, west, east, last) = if c == WHITE {
+            let one = pawns << 8 & empty;
+            (one, (one & 0xFF_0000) << 8 & empty, (pawns & !A) << 7, (pawns & !(A << 7)) << 9, 0xFFu64 << 56)
+        } else {
+            let one = pawns >> 8 & empty;
+            (one, (one & 0xFF << 40) >> 8 & empty, (pawns & !A) >> 9, (pawns & !(A << 7)) >> 7, 0xFFu64)
+        };
+        for b in [one, two, west & foes, east & foes] {
+            n += b.count_ones() + 3 * (b & last).count_ones();
+        }
+        if c == self.side {
+            if let Some(e) = self.ep {
+                n += (t.pawn_bits[c as usize][e as usize] & pawns).count_ones();
+            }
+        }
+        // Roque.
+        let (ks, qs, k0) = if c == WHITE { (1, 2, 4u8) } else { (4, 8, 60u8) };
+        if self.castling & (ks | qs) != 0 && !self.attacked(k0, c ^ 1) {
+            let free = |x: u8| empty >> x & 1 != 0;
+            let safe = |x: u8| !self.attacked(x, c ^ 1);
+            if self.castling & ks != 0 && free(k0 + 1) && free(k0 + 2) && safe(k0 + 1) && safe(k0 + 2) {
+                n += 1;
+            }
+            if self.castling & qs != 0 && free(k0 - 1) && free(k0 - 2) && free(k0 - 3) && safe(k0 - 1) && safe(k0 - 2) {
+                n += 1;
+            }
+        }
+        n as i32
+    }
+
     pub fn make(&mut self, m: Move) -> Undo {
         let me = self.side;
         let opp = me ^ 1;
@@ -567,22 +727,22 @@ impl Position {
 
         self.halfmove = if kind(p) == PAWN || captured != 0 { 0 } else { self.halfmove + 1 };
         if captured != 0 {
-            self.sq[victim_sq as usize] = 0;
+            self.put(victim_sq, 0);
             self.mat[opp as usize] -= VALUE[kind(captured) as usize];
         }
-        self.sq[m.from as usize] = 0;
+        self.put(m.from, 0);
         if m.promo != 0 {
-            self.sq[m.to as usize] = piece(me, m.promo);
+            self.put(m.to, piece(me, m.promo));
             self.mat[me as usize] += VALUE[m.promo as usize] - VALUE[PAWN as usize];
         } else {
-            self.sq[m.to as usize] = p;
+            self.put(m.to, p);
         }
         if kind(p) == KING {
             self.king[me as usize] = m.to;
             if m.flags & F_CASTLE != 0 {
                 let (rf, rt) = if m.to > m.from { (m.from + 3, m.from + 1) } else { (m.from - 4, m.from - 1) };
-                self.sq[rt as usize] = self.sq[rf as usize];
-                self.sq[rf as usize] = 0;
+                self.put(rt, self.sq[rf as usize]);
+                self.put(rf, 0);
             }
         }
         self.castling &= castle_mask(m.from) & castle_mask(m.to);
@@ -601,17 +761,17 @@ impl Position {
         let m = u.mv;
         let p = self.sq[m.to as usize];
         if m.promo != 0 {
-            self.sq[m.from as usize] = piece(me, PAWN);
+            self.put(m.from, piece(me, PAWN));
             self.mat[me as usize] -= VALUE[m.promo as usize] - VALUE[PAWN as usize];
         } else {
-            self.sq[m.from as usize] = p;
+            self.put(m.from, p);
         }
         if m.flags & F_EP != 0 {
-            self.sq[m.to as usize] = 0;
+            self.put(m.to, 0);
             let v = if me == WHITE { m.to - 8 } else { m.to + 8 };
-            self.sq[v as usize] = u.captured;
+            self.put(v, u.captured);
         } else {
-            self.sq[m.to as usize] = u.captured;
+            self.put(m.to, u.captured);
         }
         if u.captured != 0 {
             self.mat[opp as usize] += VALUE[kind(u.captured) as usize];
@@ -620,8 +780,8 @@ impl Position {
             self.king[me as usize] = m.from;
             if m.flags & F_CASTLE != 0 {
                 let (rf, rt) = if m.to > m.from { (m.from + 3, m.from + 1) } else { (m.from - 4, m.from - 1) };
-                self.sq[rf as usize] = self.sq[rt as usize];
-                self.sq[rt as usize] = 0;
+                self.put(rf, self.sq[rt as usize]);
+                self.put(rt, 0);
             }
         }
         self.castling = u.castling;

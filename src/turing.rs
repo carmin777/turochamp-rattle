@@ -196,7 +196,7 @@ fn castling_term(p: &Position, me: u8, castled: bool, can_castle: bool) -> f64 {
 /// O teste põe um cavalo adversário na casa. Promoções contam uma vez só.
 fn legal_defenders(p: &Position, s: u8, me: u8) -> u32 {
     let mut q = p.clone();
-    q.sq[s as usize] = piece(me ^ 1, KNIGHT);
+    q.put(s, piece(me ^ 1, KNIGHT));
     q.side = me;
     q.ep = None;
     let mut origins = 0u64;

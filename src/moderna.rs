@@ -90,34 +90,7 @@ pub struct Outcome {
 // ---------- Chave da posição ----------
 
 pub fn hash(p: &Position) -> u64 {
-    static Z: OnceLock<[[u64; 64]; 16]> = OnceLock::new();
-    let z = Z.get_or_init(|| {
-        let mut x = 0x1952_1953_1948_2004u64;
-        let mut t = [[0; 64]; 16];
-        for v in t.iter_mut().flatten() {
-            x = x.wrapping_add(0x9E3779B97F4A7C15);
-            let mut y = x;
-            y = (y ^ (y >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
-            y = (y ^ (y >> 27)).wrapping_mul(0x94D049BB133111EB);
-            *v = y ^ (y >> 31);
-        }
-        t
-    });
-    let mut h = z[0][p.castling as usize] ^ if p.side == BLACK { z[0][16] } else { 0 };
-    for (s, &pc) in p.sq.iter().enumerate() {
-        if pc != 0 {
-            h ^= z[pc as usize][s];
-        }
-    }
-    // O alvo en passant só conta se houver um peão ao lado para capturar.
-    if let Some(e) = p.ep {
-        let from = if p.side == WHITE { e - 8 } else { e + 8 };
-        let pw = piece(p.side, PAWN);
-        if (e % 8 > 0 && p.sq[from as usize - 1] == pw) || (e % 8 < 7 && p.sq[from as usize + 1] == pw) {
-            h ^= z[0][20 + e as usize % 8];
-        }
-    }
-    h
+    p.hash()
 }
 
 /// A posição atual (último item) já apareceu desde o último lance irreversível?
@@ -336,12 +309,8 @@ fn positional(p: &Position, c: u8) -> i32 {
     static ROOT: OnceLock<[i32; 64]> = OnceLock::new();
     let root = ROOT.get_or_init(|| std::array::from_fn(|n| (sqrt1(n as u32) * 10.0).round() as i32));
     let mut r = 0;
-    for s in 0..64u8 {
-        let pc = p.sq[s as usize];
-        if pc == 0 || color(pc) != c {
-            continue;
-        }
-        match kind(pc) {
+    for s in p.squares(c) {
+        match kind(p.sq[s as usize]) {
             PAWN => {
                 r += 2 * if c == WHITE { s as i32 / 8 - 1 } else { 6 - s as i32 / 8 };
                 if p.attackers(s, c, false) > 0 {
@@ -367,7 +336,7 @@ fn positional(p: &Position, c: u8) -> i32 {
 
 /// Avaliação em centésimos de peão para o lado a jogar. A vantagem relativa W/B continua
 /// mandando: com o mesmo saldo, vale mais ter menos peças no tabuleiro.
-fn evaluate(p: &mut Position, eval: Eval) -> i32 {
+fn evaluate(p: &Position, eval: Eval) -> i32 {
     let me = p.side;
     let weight = match eval {
         Eval::Turing(w) => w,
@@ -421,9 +390,10 @@ impl Modern<'_> {
         let stand = best;
         let me = p.side;
         let mut moves = Vec::with_capacity(64);
-        p.gen_pseudo(&mut moves);
-        if !check {
-            moves.retain(|m| m.is_capture() || m.promo == QUEEN);
+        if check {
+            p.gen_pseudo(&mut moves);
+        } else {
+            p.gen_captures(&mut moves);
         }
         moves.sort_by_cached_key(|m| -gain(p, *m));
         let mut legal = false;

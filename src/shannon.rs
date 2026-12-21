@@ -41,21 +41,17 @@ pub fn weak_pawns(p: &Position, c: u8) -> i32 {
     // A fileira do peão mais recuado de cada coluna, contada do lado de `c`.
     let mut rear = [9i32; 8];
     let rank = |s: usize| if c == WHITE { s as i32 / 8 } else { 7 - s as i32 / 8 };
-    for s in 0..64usize {
-        if p.sq[s] == piece(c, PAWN) {
-            files[s % 8] += 1;
-            rear[s % 8] = rear[s % 8].min(rank(s));
-        }
+    let pawns = || squares(p.pieces(c, PAWN)).map(usize::from);
+    for s in pawns() {
+        files[s % 8] += 1;
+        rear[s % 8] = rear[s % 8].min(rank(s));
     }
     let mut n = 0;
     for f in 0..8usize {
         n += (files[f] - 1).max(0);
     }
     let foe = piece(c ^ 1, PAWN);
-    for s in 0..64usize {
-        if p.sq[s] != piece(c, PAWN) {
-            continue;
-        }
+    for s in pawns() {
         let f = s % 8;
         let left = if f > 0 { rear[f - 1] } else { 9 };
         let right = if f < 7 { rear[f + 1] } else { 9 };
@@ -105,22 +101,13 @@ pub fn evaluate(p: &mut Position) -> i32 {
 
 /// Para a versão melhorada: a mesma f(P), mas a mobilidade conta também os lances que deixariam o
 /// rei em xeque (é mais rápido). Testamos os termos do apêndice com pesos nossos: em 96 partidas, não ajudaram.
-pub fn fast_evaluate(p: &mut Position) -> i32 {
-    let (me, opp, ep) = (p.side, p.side ^ 1, p.ep);
-    let mut v = 0;
-    for &pc in &p.sq {
-        if pc != 0 && kind(pc) != KING {
-            v += if color(pc) == me { WORTH[kind(pc) as usize] } else { -WORTH[kind(pc) as usize] };
-        }
+pub fn fast_evaluate(p: &Position) -> i32 {
+    let (me, opp) = (p.side, p.side ^ 1);
+    let mut v = 10 * (p.move_count(me) - p.move_count(opp)) - 50 * (weak_pawns(p, me) - weak_pawns(p, opp));
+    for k in PAWN..KING {
+        v += WORTH[k as usize] * (p.pieces(me, k).count_ones() as i32 - p.pieces(opp, k).count_ones() as i32);
     }
-    let mut moves = Vec::with_capacity(96);
-    p.gen_pseudo(&mut moves);
-    let mine = moves.len() as i32;
-    moves.clear();
-    (p.side, p.ep) = (opp, None);
-    p.gen_pseudo(&mut moves);
-    (p.side, p.ep) = (me, ep);
-    v + 10 * (mine - moves.len() as i32) - 50 * (weak_pawns(p, me) - weak_pawns(p, opp))
+    v
 }
 
 /// g(P) = 1 "if any piece is attacked by a piece of lower value or by more pieces than defences or if any
