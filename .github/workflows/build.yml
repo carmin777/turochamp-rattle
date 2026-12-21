@@ -35,16 +35,14 @@ jobs:
         run: mkdir -p out && rustc --edition 2024 -O src/main.rs -o out/turochamp-rust
       - name: Compilar em Rattle, sem provas
         run: |
-          bazel build --disk_cache="$HOME/bazel-disk" --verbose_failures //:turochamp_unproved
-          install -m 755 bazel-bin/turochamp_unproved out/
+          scripts/build.sh turochamp_unproved --disk_cache="$HOME/bazel-disk"
       - name: Comparar com o Rust
         run: scripts/compare.sh out/turochamp_unproved out/turochamp-rust
       - name: Compilar em Rattle, com provas
         run: |
           start=$(date +%s)
-          bazel build --disk_cache="$HOME/bazel-disk" --verbose_failures //:turochamp
+          scripts/build.sh turochamp --disk_cache="$HOME/bazel-disk"
           echo "provado em $(( ($(date +%s) - start) / 60 )) min"
-          install -m 755 bazel-bin/turochamp out/
       - name: Comparar o executável provado com o Rust
         run: scripts/compare.sh out/turochamp out/turochamp-rust
       - name: Tempos

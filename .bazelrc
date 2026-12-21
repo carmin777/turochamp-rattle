@@ -1,4 +1,0 @@
-# As opções de que a Rattle precisa (rattle/.bazelrc no repositório dela).
-build --@rules_rust//rust/toolchain/channel=nightly
-build --incompatible_strict_action_env
-build --sandbox_default_allow_network=false

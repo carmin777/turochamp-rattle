@@ -28,7 +28,7 @@ Pede x86-64 com AVX2, Bazelisk e 16 GB de memória. **Com menos, a máquina pode
 
 ```sh
 scripts/setup.sh
-bazel build //:turochamp
+scripts/build.sh turochamp
 ```
 
 Só para jogar, basta o Rust: `rustc --edition 2024 -O src/main.rs -o turochamp`.

@@ -1,5 +1,2 @@
 rattle-src/
-bazel-*
-target/
 out/
-MODULE.bazel.lock
