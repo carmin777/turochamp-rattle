@@ -1,0 +1,7 @@
+"""O Turochamp em Rattle. O repositório da Rattle fica em ./rattle-src (scripts/setup.sh)."""
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "rattle-src/rattle",
+)

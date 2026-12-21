@@ -1,0 +1,63 @@
+name: Compilar e provar
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swap e disco
+        run: |
+          free -g; df -h / /mnt
+          sudo fallocate -l 16G /mnt/turo-swap && sudo chmod 600 /mnt/turo-swap
+          sudo mkswap /mnt/turo-swap >/dev/null && sudo swapon /mnt/turo-swap
+      - name: Rattle (código oficial e compilador conferido)
+        run: scripts/setup.sh
+      - name: Restaurar o cache do Bazel
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/bazel-disk
+          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: bazel-
+      - name: Referência em Rust
+        run: mkdir -p out && rustc --edition 2024 -O src/main.rs -o out/turochamp-rust
+      - name: Compilar em Rattle, sem provas
+        run: |
+          bazel build --disk_cache="$HOME/bazel-disk" --verbose_failures //:turochamp_unproved
+          install -m 755 bazel-bin/turochamp_unproved out/
+      - name: Comparar com o Rust
+        run: scripts/compare.sh out/turochamp_unproved out/turochamp-rust
+      - name: Compilar em Rattle, com provas
+        run: |
+          start=$(date +%s)
+          bazel build --disk_cache="$HOME/bazel-disk" --verbose_failures //:turochamp
+          echo "provado em $(( ($(date +%s) - start) / 60 )) min"
+          install -m 755 bazel-bin/turochamp out/
+      - name: Comparar o executável provado com o Rust
+        run: scripts/compare.sh out/turochamp out/turochamp-rust
+      - name: Tempos
+        run: for b in turochamp turochamp-rust; do echo "$b"; time out/$b perft 5; time out/$b sozinha 80 >/dev/null; done
+        shell: bash
+      - name: Guardar o cache do Bazel
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ~/bazel-disk
+          key: bazel-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: turochamp-x86_64-linux
+          path: out/

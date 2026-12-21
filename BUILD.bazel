@@ -1,0 +1,16 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+# Provado (o padrão da Rattle) e com todas as otimizações.
+rattle_binary(
+    name = "turochamp",
+    o3 = True,
+    deps = ["@rattle//library/std"],
+)
+
+# Sem provas: compila rápido, para testar o comportamento antes de provar.
+rattle_binary(
+    name = "turochamp_unproved",
+    o3 = True,
+    proved = False,
+    deps = ["@rattle//library/std"],
+)
