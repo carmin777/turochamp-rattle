@@ -35,6 +35,7 @@ fórmula e duas estratégias:
 |---|---|
 | `shannon-a` | Tipo A: todos os lances, dois de cada lado, e para ali, mesmo no meio de uma troca. |
 | `shannon` | Tipo B: o mesmo, e dali segue capturas, promoções e xeques até a posição ficar estável, no máximo dez lances de cada lado. |
+| `shannon-melhorada` | Inspirada em Shannon, não é leitura do artigo: a busca moderna da `melhorada`, com a fórmula dele no fim das linhas. |
 
 **Do artigo:** dama 9, torre 5, bispo e cavalo 3, peão 1, rei 200; −0,5 por peão dobrado, atrasado ou
 isolado; +0,1 por lance legal; o teste de estabilidade g(P); o sorteio entre lances quase iguais; e
@@ -75,6 +76,6 @@ scripts/setup.sh
 scripts/build.sh turochamp
 ```
 
-Um executável com nome terminado em `-busca`, `-melhorada`, `shannon` ou `shannon-a` já abre nesse motor.
+Um executável com nome terminado em `-busca`, `-melhorada`, `shannon`, `shannon-a` ou `shannon-melhorada` já abre nesse motor.
 
 Só para jogar, basta o Rust: `rustc --edition 2024 -O src/main.rs -o turochamp`.

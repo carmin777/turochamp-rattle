@@ -4,7 +4,7 @@ mod shannon;
 mod turing;
 
 use board::*;
-use moderna::Limits;
+use moderna::{Eval, Limits};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
@@ -314,6 +314,8 @@ enum Motor {
     Busca,
     /// Busca moderna e valor posicional no fim das linhas; o número é o peso dele.
     Melhorada(i32),
+    /// A mesma busca moderna com a avaliação de Shannon.
+    ShannonMelhorada,
     /// As regras de Claude Shannon (1950), tipo A ou B, e a semente do sorteio dele.
     Shannon(shannon::Kind, u64),
 }
@@ -325,6 +327,9 @@ impl Motor {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         if name.ends_with("shannon") || name.ends_with("shannon-b") {
             return Motor::Shannon(shannon::Kind::B, seed);
+        }
+        if name.ends_with("shannon-melhorada") {
+            return Motor::ShannonMelhorada;
         }
         if name.ends_with("shannon-a") {
             return Motor::Shannon(shannon::Kind::A, seed);
@@ -338,7 +343,8 @@ impl Motor {
     /// A escolha de todos, menos o fiel, que responde por `choose`. Shannon também não usa relógio.
     fn think(&self, p: &Position, keys: &[u64], limits: Limits, stop: &AtomicBool, info: &mut dyn FnMut(&moderna::Outcome)) -> Option<moderna::Outcome> {
         match self {
-            Motor::Melhorada(w) => moderna::melhorada(p, keys, limits, *w, stop, info),
+            Motor::Melhorada(w) => moderna::melhorada(p, keys, limits, Eval::Turing(*w), stop, info),
+            Motor::ShannonMelhorada => moderna::melhorada(p, keys, limits, Eval::Shannon, stop, info),
             Motor::Shannon(kind, seed) => {
                 let o = shannon::choose(p, *kind, *seed)?;
                 info(&o);
@@ -352,12 +358,13 @@ impl Motor {
             Motor::Fiel => "Turochamp (Turing 1953)",
             Motor::Busca => "Turochamp Busca (regras de Turing, mais lances)",
             Motor::Melhorada(_) => "Turochamp Melhorada (inspirada em Turing)",
+            Motor::ShannonMelhorada => "Shannon Melhorada (inspirada em Shannon)",
             Motor::Shannon(shannon::Kind::A, _) => "Shannon tipo A (1950)",
             Motor::Shannon(shannon::Kind::B, _) => "Shannon tipo B (1950)",
         }
     }
     fn author(&self) -> &'static str {
-        if matches!(self, Motor::Shannon(..)) { "Claude Shannon" } else { "Alan Turing" }
+        if matches!(self, Motor::Shannon(..) | Motor::ShannonMelhorada) { "Claude Shannon" } else { "Alan Turing" }
     }
 }
 
@@ -619,7 +626,7 @@ fn main() {
         Some(a) => a.as_str(),
         None => "",
     };
-    // `--motor busca|melhorada|shannon|shannon-a`, ou um executável com esse final no nome.
+    // `--motor busca|melhorada|shannon|shannon-a|shannon-melhorada`, ou um executável com esse final no nome.
     let program = std::env::args().next().unwrap_or_default();
     let motor = match args.iter().position(|a| a == "--motor").and_then(|i| args.get(i + 1)) {
         Some(m) => Motor::parse(m),

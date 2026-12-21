@@ -311,6 +311,15 @@ const MATED: i32 = 30_000;
 /// Quantos centésimos de peão vale 1 ponto da tabela posicional de Turing.
 pub const PESO: i32 = 20;
 
+/// De quem é a avaliação no fim das linhas.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Eval {
+    /// Turing, com o peso dos termos posicionais.
+    Turing(i32),
+    /// A fórmula de Shannon.
+    Shannon,
+}
+
 struct Modern<'a> {
     clock: Clock<'a>,
     tt: Vec<Entry<i32>>,
@@ -319,7 +328,7 @@ struct Modern<'a> {
     killers: [[Move; 2]; MAX_PLY + 1],
     history: Box<[[i32; 64]; 16]>,
     root: Move,
-    weight: i32,
+    eval: Eval,
 }
 
 /// Termos (a)–(g) da p. 292 para a cor `c`, em décimos, com mobilidade pseudolegal.
@@ -358,14 +367,25 @@ fn positional(p: &Position, c: u8) -> i32 {
 
 /// Avaliação em centésimos de peão para o lado a jogar. A vantagem relativa W/B continua
 /// mandando: com o mesmo saldo, vale mais ter menos peças no tabuleiro.
-fn evaluate(p: &Position, weight: i32) -> i32 {
+fn evaluate(p: &mut Position, eval: Eval) -> i32 {
     let me = p.side;
+    let weight = match eval {
+        Eval::Turing(w) => w,
+        Eval::Shannon => return crate::shannon::fast_evaluate(p) + lone_king(p),
+    };
     let (w, b) = (p.mat[me as usize] as f64 / 10.0, p.mat[me as usize ^ 1] as f64 / 10.0);
     let mut v = (6100.0 * ((w + 20.0) / (b + 20.0)).ln()) as i32;
     if weight != 0 {
         v += weight * (positional(p, me) - positional(p, me ^ 1)) / 10;
     }
-    // Rei sozinho: levar para a borda e aproximar o outro rei. Não vem de Turing.
+    v + lone_king(p)
+}
+
+/// Para o lado a jogar.
+fn lone_king(p: &Position) -> i32 {
+    let me = p.side;
+    let mut v = 0;
+    // Rei sozinho: levar para a borda e aproximar o outro rei. Não vem de Turing nem de Shannon.
     for (c, sign) in [(me, 1), (me ^ 1, -1)] {
         if p.mat[c as usize ^ 1] == 0 && p.mat[c as usize] >= 50 {
             let (k, e) = (p.king[c as usize] as i32, p.king[c as usize ^ 1] as i32);
@@ -392,7 +412,7 @@ impl Modern<'_> {
         let check = p.in_check(p.side);
         let mut best = -INF;
         if !check || ply >= MAX_PLY {
-            best = evaluate(p, self.weight);
+            best = evaluate(p, self.eval);
             if best >= beta || ply >= MAX_PLY {
                 return best;
             }
@@ -475,7 +495,7 @@ impl Modern<'_> {
         }
         // Passar a vez: se nem assim o adversário melhora, a linha já basta. Exige peças (zugzwang).
         if null && !pv && !check && depth >= 3 && p.sq.iter().any(|&x| x != 0 && color(x) == me && !matches!(kind(x), PAWN | KING))
-            && evaluate(p, self.weight) >= beta
+            && evaluate(p, self.eval) >= beta
         {
             let (ep, half) = (p.ep.take(), std::mem::take(&mut p.halfmove));
             p.side ^= 1;
@@ -568,7 +588,7 @@ impl Modern<'_> {
     }
 }
 
-pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, weight: i32, stop: &AtomicBool, info: &mut dyn FnMut(&Outcome)) -> Option<Outcome> {
+pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, eval: Eval, stop: &AtomicBool, info: &mut dyn FnMut(&Outcome)) -> Option<Outcome> {
     let mut p = pos.clone();
     let mut s = Modern {
         clock: Clock { start: Instant::now(), limits, stop, out: false, ready: false },
@@ -578,7 +598,7 @@ pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, weight: i32, s
         killers: [[NONE; 2]; MAX_PLY + 1],
         history: Box::new([[0; 64]; 16]),
         root: *p.legal_moves().first()?,
-        weight,
+        eval,
     };
     let mut done = Outcome { mv: s.root, depth: 0, nodes: 0, score: "cp 0".into(), ratio: 0.0 };
     let mut depth = 1;

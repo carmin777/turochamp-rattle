@@ -103,6 +103,26 @@ pub fn evaluate(p: &mut Position) -> i32 {
     v - 50 * (weak_pawns(p, me) - weak_pawns(p, opp)) + 10 * (mobility(p, me) - mobility(p, opp))
 }
 
+/// Para a versão melhorada: a mesma f(P), mas a mobilidade conta também os lances que deixariam o
+/// rei em xeque (é mais rápido). Testamos os termos do apêndice com pesos nossos: em 96 partidas, não ajudaram.
+pub fn fast_evaluate(p: &mut Position) -> i32 {
+    let (me, opp, ep) = (p.side, p.side ^ 1, p.ep);
+    let mut v = 0;
+    for &pc in &p.sq {
+        if pc != 0 && kind(pc) != KING {
+            v += if color(pc) == me { WORTH[kind(pc) as usize] } else { -WORTH[kind(pc) as usize] };
+        }
+    }
+    let mut moves = Vec::with_capacity(96);
+    p.gen_pseudo(&mut moves);
+    let mine = moves.len() as i32;
+    moves.clear();
+    (p.side, p.ep) = (opp, None);
+    p.gen_pseudo(&mut moves);
+    (p.side, p.ep) = (me, ep);
+    v + 10 * (mine - moves.len() as i32) - 50 * (weak_pawns(p, me) - weak_pawns(p, opp))
+}
+
 /// g(P) = 1 "if any piece is attacked by a piece of lower value or by more pieces than defences or if any
 /// check exists on a square controlled by the opponent". Escolha nossa: qualquer xeque é instável,
 /// porque a seção 6 critica parar a conta "even though it or the opponent be in check".
