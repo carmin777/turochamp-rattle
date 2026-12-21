@@ -293,22 +293,42 @@ pub enum Eval {
     Shannon,
 }
 
-/// As posições já analisadas, guardadas de um lance para o outro.
-pub struct Memory(Vec<Entry<i32>>);
+
+/// O que passa de um lance para o outro: as posições já analisadas e o histórico dos lances quietos.
+pub struct Memory {
+    tt: Vec<Entry<i32>>,
+    /// Quanto cada lance quieto (peça e casa) funcionou.
+    quiet: Vec<i32>,
+    /// O mesmo, como resposta ao lance anterior: [peça e casa do anterior][peça e casa].
+    reply: Vec<i16>,
+}
+
+const PAIRS: usize = 16 * 64;
+/// Limite do histórico: perto dele, cada prêmio ou castigo pesa menos.
+const FULL: i32 = 16_384;
+
+fn learn(old: i32, bonus: i32) -> i32 {
+    old + bonus - old * bonus.abs() / FULL
+}
 
 impl Memory {
     pub fn new() -> Memory {
-        Memory(vec![Entry { key: 0, value: 0, mv: NONE, depth: 0, bound: 255 }; 1 << TT_BITS])
+        Memory {
+            tt: vec![Entry { key: 0, value: 0, mv: NONE, depth: 0, bound: 255 }; 1 << TT_BITS],
+            quiet: vec![0; PAIRS],
+            reply: vec![0; PAIRS * PAIRS],
+        }
     }
 }
 
 struct Modern<'a> {
     clock: Clock<'a>,
-    tt: &'a mut Vec<Entry<i32>>,
+    memory: &'a mut Memory,
+    /// Peça e casa do lance que levou a cada nível (0 depois de passar a vez).
+    line: [usize; MAX_PLY + 2],
     keys: Vec<u64>,
     nodes: u64,
     killers: [[Move; 2]; MAX_PLY + 1],
-    history: Box<[[i32; 64]; 16]>,
     root: Move,
     eval: Eval,
 }
@@ -375,6 +395,15 @@ fn lone_king(p: &Position) -> i32 {
     v
 }
 
+/// O mate é guardado como distância a partir da própria posição.
+fn from_memory(v: i32, ply: usize) -> i32 {
+    if v > MATED - 200 { v - ply as i32 } else if v < 200 - MATED { v + ply as i32 } else { v }
+}
+
+fn to_memory(v: i32, ply: usize) -> i32 {
+    if v > MATED - 200 { v + ply as i32 } else if v < 200 - MATED { v - ply as i32 } else { v }
+}
+
 impl Modern<'_> {
     fn quiet_search(&mut self, p: &mut Position, ply: usize, mut alpha: i32, beta: i32) -> i32 {
         self.nodes += 1;
@@ -387,6 +416,17 @@ impl Modern<'_> {
         if p.insufficient() {
             return 0;
         }
+        let key = hash(p);
+        if beta - alpha == 1 {
+            let e = self.memory.tt[slot(key)];
+            if e.key == key && e.bound != 255 {
+                let v = from_memory(e.value, ply);
+                if e.bound == EXACT || (e.bound == LOWER && v >= beta) || (e.bound == UPPER && v <= alpha) {
+                    return v;
+                }
+            }
+        }
+        let a0 = alpha;
         let check = p.in_check(p.side);
         let mut best = -INF;
         if !check || ply >= MAX_PLY {
@@ -437,6 +477,12 @@ impl Modern<'_> {
         if check && !legal {
             return ply as i32 - MATED;
         }
+        let e = &mut self.memory.tt[slot(key)];
+        // Não apaga uma análise mais funda.
+        if e.depth == 0 {
+            let bound = if best >= beta { LOWER } else if best <= a0 { UPPER } else { EXACT };
+            *e = Entry { key, value: to_memory(best, ply), mv: NONE, depth: 0, bound };
+        }
         best
     }
 
@@ -460,12 +506,11 @@ impl Modern<'_> {
             return 0;
         }
         let key = *self.keys.last().unwrap();
-        let e = self.tt[slot(key)];
+        let e = self.memory.tt[slot(key)];
         let hit = e.key == key && e.bound != 255;
         let pv = beta - alpha > 1;
         if hit && !pv && ply > 0 && e.depth as i32 >= depth {
-            // O mate é guardado como distância a partir desta posição.
-            let v = if e.value > MATED - 200 { e.value - ply as i32 } else if e.value < 200 - MATED { e.value + ply as i32 } else { e.value };
+            let v = from_memory(e.value, ply);
             if e.bound == EXACT || (e.bound == LOWER && v >= beta) || (e.bound == UPPER && v <= alpha) {
                 return v;
             }
@@ -482,6 +527,7 @@ impl Modern<'_> {
             let (ep, half) = (p.ep.take(), std::mem::take(&mut p.halfmove));
             p.side ^= 1;
             self.keys.push(hash(p));
+            self.line[ply + 1] = 0;
             let v = -self.node(p, depth - 3 - depth / 6, ply + 1, -beta, 1 - beta, false);
             self.keys.pop();
             p.side ^= 1;
@@ -496,6 +542,7 @@ impl Modern<'_> {
         let mut moves = Vec::with_capacity(64);
         p.gen_pseudo(&mut moves);
         let k = self.killers[ply];
+        let before = self.line[ply] * PAIRS;
         moves.sort_by_cached_key(|m| {
             -if hit && *m == e.mv {
                 1 << 30
@@ -507,13 +554,15 @@ impl Modern<'_> {
             } else if *m == k[1] {
                 1 << 26
             } else {
-                self.history[p.sq[m.from as usize] as usize][m.to as usize]
+                let i = p.sq[m.from as usize] as usize * 64 + m.to as usize;
+                self.memory.quiet[i] + self.memory.reply[before + i] as i32
             }
         });
         let (a0, mut best, mut pick, mut n) = (alpha, -INF, NONE, 0);
+        let mut tried: Vec<usize> = Vec::new();
         for m in moves {
             let quiet = !m.is_capture() && m.promo == 0;
-            let pc = p.sq[m.from as usize] as usize;
+            let me_to = p.sq[m.from as usize] as usize * 64 + m.to as usize;
             let u = p.make(m);
             if p.in_check(me) {
                 p.unmake(u);
@@ -528,6 +577,7 @@ impl Modern<'_> {
                 continue;
             }
             self.keys.push(hash(p));
+            self.line[ply + 1] = me_to;
             let mut v;
             if n == 1 {
                 v = -self.node(p, depth - 1, ply + 1, -beta, -alpha, true);
@@ -547,6 +597,9 @@ impl Modern<'_> {
             if self.clock.out {
                 return 0;
             }
+            if quiet && v < beta {
+                tried.push(me_to);
+            }
             if v > best {
                 best = v;
                 pick = m;
@@ -561,8 +614,14 @@ impl Modern<'_> {
                         if k[0] != m {
                             self.killers[ply] = [m, k[0]];
                         }
-                        let h = &mut self.history[pc][m.to as usize];
-                        *h = (*h + depth * depth).min(1 << 20);
+                        // Prêmio para o que cortou, castigo para os quietos vistos antes dele.
+                        let bonus = (32 * depth * depth).min(2_000);
+                        for (i, b) in tried.iter().map(|&i| (i, -bonus)).chain([(me_to, bonus)]) {
+                            let q = &mut self.memory.quiet[i];
+                            *q = learn(*q, b);
+                            let c = &mut self.memory.reply[before + i];
+                            *c = learn(*c as i32, b) as i16;
+                        }
                     }
                     break;
                 }
@@ -571,9 +630,9 @@ impl Modern<'_> {
         if n == 0 {
             return if check { ply as i32 - MATED } else { 0 };
         }
-        let value = if best > MATED - 200 { best + ply as i32 } else if best < 200 - MATED { best - ply as i32 } else { best };
+        let value = to_memory(best, ply);
         let bound = if best >= beta { LOWER } else if best <= a0 { UPPER } else { EXACT };
-        self.tt[slot(key)] = Entry { key, value, mv: pick, depth: depth as u8, bound };
+        self.memory.tt[slot(key)] = Entry { key, value, mv: pick, depth: depth as u8, bound };
         best
     }
 }
@@ -582,18 +641,30 @@ pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, eval: Eval, me
     let mut p = pos.clone();
     let mut s = Modern {
         clock: Clock { start: Instant::now(), limits, stop, out: false, ready: false },
-        tt: &mut memory.0,
+        memory,
+        line: [0; MAX_PLY + 2],
         keys: with_current(history, pos),
         nodes: 0,
         killers: [[NONE; 2]; MAX_PLY + 1],
-        history: Box::new([[0; 64]; 16]),
         root: *p.legal_moves().first()?,
         eval,
     };
     let mut done = Outcome { mv: s.root, depth: 0, nodes: 0, score: "cp 0".into(), ratio: 0.0 };
     let mut depth = 1;
+    let mut last = 0i32;
     while s.clock.deepen(s.nodes, depth) {
-        let v = s.node(&mut p, depth as i32, 0, -INF, INF, false);
+        // Supõe que a nota fica perto da anterior; se errar, alarga a janela e refaz.
+        let mut width = 40;
+        let (mut lo, mut hi) = if depth >= 5 && last.abs() < MATED - 200 { (last - width, last + width) } else { (-INF, INF) };
+        let v = loop {
+            let v = s.node(&mut p, depth as i32, 0, lo, hi, false);
+            if s.clock.out || (v > lo && v < hi) {
+                break v;
+            }
+            width *= 3;
+            if v <= lo { lo = (v - width).max(-INF) } else { hi = (v + width).min(INF) }
+        };
+        last = v;
         // O melhor lance da profundidade anterior é visto primeiro, então o parcial já serve.
         done.mv = s.root;
         if s.clock.out {
