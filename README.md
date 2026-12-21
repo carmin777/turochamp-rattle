@@ -1,21 +1,35 @@
 # Turochamp em Rattle
 
-O algoritmo de xadrez de Alan Turing (1948), escrito para ser compilado pela
+O algoritmo de xadrez de Alan Turing, escrito para ser compilado pela
 [Rattle](https://github.com/anthropics/rattle), a linguagem verificada da Anthropic.
 As regras vêm de "Digital Computers Applied to Games", em *Faster Than Thought*
 (org. B. V. Bowden, 1953), pp. 290–293.
 
 O código usa o dialeto Rust da Rattle, então o rustc compila os mesmos arquivos. O CI compila com
-os dois e exige as mesmas respostas: perft, a partida do livro, uma partida contra si mesma e UCI.
+os dois e exige as mesmas respostas: perft, a partida do livro, partidas de cada motor contra si mesmo e UCI.
 
 **O que a prova cobre:** segurança de memória. Ela não diz que os lances são os que Turing faria nem
 que o programa nunca entra em pânico. Isso só os testes conferem.
+
+## Três motores
+
+| `--motor` | O que é |
+|---|---|
+| `fiel` (padrão) | Uma reconstrução das regras do livro: dois lances completos, depois só os "consideráveis", e o valor posicional só para desempatar. |
+| `busca` | As mesmas regras, com mais lances completos à frente enquanto houver tempo. |
+| `melhorada` | Inspirada em Turing, não é leitura do texto. Busca moderna, com os termos posicionais (a)–(g) dele no fim das linhas, para os dois lados. |
+
+O texto do livro tem lacunas, e outras leituras são possíveis. Nesta, rocar vale os três pontos da
+regra (e), a defesa de T, B e C exige uma retomada legal, e a de peões só a cobertura da casa.
+Ela repete 20 dos 29 lances de Turing na partida publicada. Entre mates forçados, joga o mais rápido:
+é uma convenção nossa, porque o livro só diz que o mate vale 1000.
 
 ## Usar
 
 ```sh
 turochamp                 # jogar no terminal (--pretas, --ascii, --fen FEN)
 turochamp uci             # para uma interface gráfica
+turochamp uci --motor melhorada
 turochamp lance FEN       # o lance escolhido e os empates
 turochamp partida-1951    # comparar com a partida do livro
 turochamp valores         # comparar com os valores anotados por Turing
@@ -30,5 +44,7 @@ Pede x86-64 com AVX2, Bazelisk e 16 GB de memória. **Com menos, a máquina pode
 scripts/setup.sh
 scripts/build.sh turochamp
 ```
+
+Um executável com nome terminado em `-busca` ou `-melhorada` já abre nesse motor.
 
 Só para jogar, basta o Rust: `rustc --edition 2024 -O src/main.rs -o turochamp`.

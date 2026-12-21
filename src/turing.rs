@@ -5,11 +5,12 @@
 
 use crate::board::*;
 
-pub const MATE: f64 = 1.0e6;
+/// Faster Than Thought, p. 291. Bem acima de qualquer razão de material.
+pub const MATE: f64 = 1000.0;
 const EPS: f64 = 1e-9;
 
 /// Lances analisados por inteiro antes de seguir só os "consideráveis".
-const FULL_PLIES: u32 = 2;
+pub const FULL_PLIES: u32 = 2;
 
 /// O valor de "afogamento" (empate): Turing não trata; usamos 1, a razão de material igual.
 const STALEMATE: f64 = 1.0;
@@ -20,7 +21,8 @@ pub fn sqrt1(n: u32) -> f64 {
 }
 
 /// Valor de uma posição morta: W/B, o material da máquina dividido pelo do adversário.
-/// Turing não diz o que fazer quando B = 0; aqui vira um valor maior que qualquer razão possível.
+/// Turing não diz o que fazer quando B = 0. Como W <= 119, 500 + W supera qualquer razão
+/// possível e fica abaixo do mate.
 pub fn material_value(p: &Position, me: u8) -> f64 {
     let w = p.mat[me as usize] as f64;
     let b = p.mat[(me ^ 1) as usize] as f64;
@@ -29,7 +31,7 @@ pub fn material_value(p: &Position, me: u8) -> f64 {
     } else if w == 0.0 {
         1.0
     } else {
-        1000.0 + w / 10.0
+        500.0 + w / 10.0
     }
 }
 
@@ -88,6 +90,10 @@ pub struct Search {
     pub nodes: u64,
     /// A cor da máquina.
     pub me: u8,
+    /// Lances analisados por inteiro.
+    pub full_plies: u32,
+    /// Desconto por meio-lance até o mate. Zero na busca de Turing.
+    pub mate_step: f64,
 }
 
 impl Search {
@@ -97,13 +103,14 @@ impl Search {
     pub fn value(&mut self, p: &mut Position, ply: u32, prev: Option<u8>, alpha: f64, beta: f64) -> f64 {
         self.nodes += 1;
         let maximizing = p.side == self.me;
-        let full = ply < FULL_PLIES;
+        let full = ply < self.full_plies;
         let l = lines(p, full, prev);
         if l.legal == 0 {
             if !p.in_check(p.side) {
                 return STALEMATE;
             }
-            return if maximizing { -MATE + ply as f64 } else { MATE - ply as f64 };
+            let mate = MATE - self.mate_step * ply as f64;
+            return if maximizing { -mate } else { mate };
         }
 
         let (mut alpha, mut beta) = (alpha, beta);
@@ -185,9 +192,25 @@ fn castling_term(p: &Position, me: u8, castled: bool, can_castle: bool) -> f64 {
     v
 }
 
+/// Quantas peças de `me` poderiam retomar em `s` sem deixar o rei em xeque.
+/// O teste põe um cavalo adversário na casa. Promoções contam uma vez só.
+fn legal_defenders(p: &Position, s: u8, me: u8) -> u32 {
+    let mut q = p.clone();
+    q.sq[s as usize] = piece(me ^ 1, KNIGHT);
+    q.side = me;
+    q.ep = None;
+    let mut origins = 0u64;
+    for m in q.legal_moves() {
+        if m.to == s && m.is_capture() {
+            origins |= 1u64 << m.from;
+        }
+    }
+    origins.count_ones()
+}
+
 /// (b) Se não for dama: 1 se defendida, mais 0,5 se defendida duas vezes.
 fn defence_term(p: &Position, s: u8, me: u8) -> f64 {
-    match p.attackers(s, me, true) {
+    match legal_defenders(p, s, me) {
         0 => 0.0,
         1 => 1.0,
         _ => 1.5,
@@ -231,6 +254,10 @@ pub fn ppv(pos: &Position, me: u8, castled: bool) -> Ppv {
     let mut count = [0u32; 64];
     let mut can_castle = false;
     for m in &moves {
+        // Depois de um xeque, a casa do rei adversário não conta como lance.
+        if kind(p.sq[m.to as usize]) == KING {
+            continue;
+        }
         if m.is_castle() {
             can_castle = true;
         } else {
@@ -283,6 +310,8 @@ pub struct Choice {
 }
 
 /// A regra de jogo: o lance de maior valor e, entre esses, o de maior valor posicional.
+/// Entre lances que forçam o mate, joga o mais rápido (convenção nossa: sem isso, o mate
+/// pode ser adiado sem fim, porque o livro só diz que ele vale 1000).
 /// Empate restante: o primeiro na ordem de geração (a "condição arbitrária" que Turing permite).
 pub fn choose(pos: &Position) -> Option<Choice> {
     let me = pos.side;
@@ -292,7 +321,7 @@ pub fn choose(pos: &Position) -> Option<Choice> {
         return None;
     }
     let before = ppv(&p, me, false).total();
-    let mut s = Search { nodes: 0, me };
+    let mut s = Search { nodes: 0, me, full_plies: FULL_PLIES, mate_step: 0.0 };
     let mut best = f64::NEG_INFINITY;
     let mut cands: Vec<Candidate> = Vec::new();
     for &m in &moves {
@@ -310,12 +339,23 @@ pub fn choose(pos: &Position) -> Option<Choice> {
     }
     let mut tied: Vec<Candidate> = Vec::new();
     let mut pick = 0;
+    // O valor continua 1000. A distância só ordena os lances que já empataram no mate.
+    s.mate_step = 1.0;
+    let mut fastest = f64::NEG_INFINITY;
     for c in cands {
         if c.value < best - EPS {
             continue;
         }
-        if !tied.is_empty() && c.total > tied[pick].total + EPS {
+        let mut speed = 0.0;
+        if best == MATE {
+            let u = p.make(c.mv);
+            let next = if c.mv.is_capture() { Some(c.mv.to) } else { None };
+            speed = s.value(&mut p, 1, next, f64::NEG_INFINITY, f64::INFINITY);
+            p.unmake(u);
+        }
+        if tied.is_empty() || speed > fastest || (speed == fastest && c.total > tied[pick].total + EPS) {
             pick = tied.len();
+            fastest = speed;
         }
         tied.push(c);
     }

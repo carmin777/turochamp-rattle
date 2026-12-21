@@ -1,8 +1,13 @@
 mod board;
+mod moderna;
 mod turing;
 
 use board::*;
+use moderna::Limits;
 use std::io::{self, BufRead, IsTerminal, Write};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::Arc;
+use std::thread::JoinHandle;
 use turing::{choose, MATE};
 
 // ---------- Notação algébrica (SAN) ----------
@@ -121,10 +126,10 @@ fn draw(p: &Position, white_bottom: bool, ascii: bool, last: Option<Move>) {
 }
 
 fn fmt_value(v: f64) -> String {
-    if v >= MATE / 2.0 {
-        format!("mate em {}", ((MATE - v) as i64 + 1) / 2)
-    } else if v <= -MATE / 2.0 {
-        format!("leva mate em {}", ((v + MATE) as i64) / 2)
+    if v == MATE {
+        "mate".into()
+    } else if v == -MATE {
+        "leva mate".into()
     } else {
         format!("{v:.3}")
     }
@@ -192,7 +197,7 @@ fn play(human: u8, fen: Option<String>, ascii: bool) {
     let mut sans: Vec<String> = Vec::new();
     let mut keys = vec![p.key()];
     let stdin = io::stdin();
-    println!("Turochamp — as regras de xadrez de Alan Turing (1948).");
+    println!("Turochamp — as regras de xadrez de Alan Turing (1953).");
     println!("Você joga de {}. Lances: e2e4, Nf3, exd5, O-O. Digite 'ajuda' para os comandos.", if human == WHITE { "brancas" } else { "pretas" });
 
     loop {
@@ -282,53 +287,132 @@ fn play(human: u8, fen: Option<String>, ascii: bool) {
 
 // ---------- UCI ----------
 
-fn uci() {
+/// Quem escolhe os lances no modo UCI.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Motor {
+    /// As regras do livro.
+    Fiel,
+    /// As regras de Turing com mais lances à frente.
+    Busca,
+    /// Busca moderna e valor posicional no fim das linhas; o número é o peso dele.
+    Melhorada(i32),
+}
+
+impl Motor {
+    fn parse(s: &str) -> Motor {
+        match s {
+            "busca" => Motor::Busca,
+            "melhorada" => Motor::Melhorada(moderna::PESO),
+            _ => Motor::Fiel,
+        }
+    }
+    fn name(&self) -> &'static str {
+        match self {
+            Motor::Fiel => "Turochamp (Turing 1953)",
+            Motor::Busca => "Turochamp Busca (regras de Turing, mais lances)",
+            Motor::Melhorada(_) => "Turochamp Melhorada (inspirada em Turing)",
+        }
+    }
+}
+
+/// `position startpos|fen ... [moves ...]`: a posição e as chaves das anteriores.
+fn parse_position(t: &[&str]) -> Option<(Position, Vec<u64>)> {
+    let mi = t.iter().position(|&x| x == "moves");
+    let head = &t[1..mi.unwrap_or(t.len())];
+    let mut p = if head.first() == Some(&"fen") { Position::from_fen(&head[1..].join(" ")).ok()? } else { Position::startpos() };
+    let mut keys = Vec::new();
+    for mv in mi.map_or(&[][..], |i| &t[i + 1..]) {
+        let Some(m) = parse_move(&mut p, mv) else { break };
+        keys.push(moderna::hash(&p));
+        p.make(m);
+    }
+    Some((p, keys))
+}
+
+fn uci(motor: Motor) {
     let stdin = io::stdin();
-    let mut p = Position::startpos();
+    let (mut p, mut keys) = (Position::startpos(), Vec::new());
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut thinking: Option<JoinHandle<()>> = None;
+    let mut infinite = false;
+    let finish = |thinking: &mut Option<JoinHandle<()>>, stop: &AtomicBool| {
+        stop.store(true, Relaxed);
+        if let Some(h) = thinking.take() {
+            let _ = h.join();
+        }
+        stop.store(false, Relaxed);
+    };
     for line in stdin.lock().lines() {
         let Ok(line) = line else { break };
         let t: Vec<&str> = line.split_whitespace().collect();
         match t.first().copied() {
             Some("uci") => {
-                println!("id name Turochamp (Turing 1948)");
+                println!("id name {}", motor.name());
                 println!("id author Alan Turing; implementacao em Rattle");
                 println!("uciok");
             }
             Some("isready") => println!("readyok"),
-            Some("ucinewgame") => p = Position::startpos(),
+            Some("ucinewgame") => {
+                finish(&mut thinking, &stop);
+                (p, keys) = (Position::startpos(), Vec::new());
+            }
             Some("position") => {
-                let mi = t.iter().position(|&x| x == "moves");
-                let head = &t[1..mi.unwrap_or(t.len())];
-                p = if head.first() == Some(&"fen") {
-                    match Position::from_fen(&head[1..].join(" ")) {
-                        Ok(x) => x,
-                        Err(_) => continue,
-                    }
-                } else {
-                    Position::startpos()
-                };
-                if let Some(i) = mi {
-                    for mv in &t[i + 1..] {
-                        match parse_move(&mut p, mv) {
-                            Some(m) => {
-                                p.make(m);
-                            }
-                            None => break,
-                        }
-                    }
+                if let Some(x) = parse_position(&t) {
+                    (p, keys) = x;
                 }
             }
-            Some("go") => match choose(&p) {
-                Some(c) => {
-                    println!("info nodes {} string valor {} posicional {:.1}", c.nodes, fmt_value(c.value), c.total);
-                    println!("bestmove {}", c.mv.uci());
+            Some("go") => {
+                finish(&mut thinking, &stop);
+                if motor == Motor::Fiel {
+                    match choose(&p) {
+                        Some(c) => {
+                            println!("info nodes {} string valor {} posicional {:.1}", c.nodes, fmt_value(c.value), c.total);
+                            println!("bestmove {}", c.mv.uci());
+                        }
+                        None => println!("bestmove 0000"),
+                    }
+                } else {
+                    let (p, keys, stop) = (p.clone(), keys.clone(), stop.clone());
+                    let limits = Limits::parse(&t, p.side);
+                    infinite = t.contains(&"infinite");
+                    thinking = Some(std::thread::spawn(move || {
+                        let start = std::time::Instant::now();
+                        let mut info = |o: &moderna::Outcome| {
+                            let ms = start.elapsed().as_millis().max(1);
+                            println!("info depth {} score {} nodes {} nps {} time {ms} pv {}",
+                                o.depth, o.score, o.nodes, o.nodes as u128 * 1000 / ms, o.mv.uci());
+                            if motor == Motor::Busca {
+                                println!("info string valor W/B {:.4}", o.ratio);
+                            }
+                            io::stdout().flush().ok();
+                        };
+                        let o = match motor {
+                            Motor::Melhorada(w) => moderna::melhorada(&p, &keys, limits, w, &stop, &mut info),
+                            _ => moderna::busca(&p, &keys, limits, &stop, &mut info),
+                        };
+                        // Em `go infinite` o UCI só aceita a resposta depois de `stop`.
+                        while infinite && !stop.load(Relaxed) {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        println!("bestmove {}", o.map_or("0000".into(), |o| o.mv.uci()));
+                        io::stdout().flush().ok();
+                    }));
                 }
-                None => println!("bestmove 0000"),
-            },
-            Some("quit") => break,
+            }
+            Some("stop") => finish(&mut thinking, &stop),
+            Some("quit") => {
+                finish(&mut thinking, &stop);
+                return;
+            }
             _ => {}
         }
         io::stdout().flush().ok();
+    }
+    // A entrada acabou sem `quit` (um pipe): espera a resposta em curso, se ela tiver fim.
+    if !infinite {
+        if let Some(h) = thinking.take() {
+            let _ = h.join();
+        }
     }
 }
 
@@ -446,8 +530,24 @@ fn show_move(args: &[String]) {
 }
 
 /// A engine contra ela mesma, a partir da posição inicial. Serve para comparar compiladores.
-fn self_play(n: u32) {
+fn self_play(n: u32, motor: Motor) {
     let mut p = Position::startpos();
+    if motor != Motor::Fiel {
+        let limits = Limits { depth: Some(if motor == Motor::Busca { 4 } else { 7 }), ..Default::default() };
+        let (stop, mut keys) = (AtomicBool::new(false), Vec::new());
+        for _ in 0..n {
+            let o = match motor {
+                Motor::Melhorada(w) => moderna::melhorada(&p, &keys, limits, w, &stop, &mut |_| {}),
+                _ => moderna::busca(&p, &keys, limits, &stop, &mut |_| {}),
+            };
+            let Some(o) = o else { break };
+            println!("{} {} {}", o.mv.uci(), o.score, o.nodes);
+            keys.push(moderna::hash(&p));
+            p.make(o.mv);
+        }
+        println!("{}", p.to_fen());
+        return;
+    }
     for _ in 0..n {
         let Some(c) = choose(&p) else { break };
         println!("{} {:.5} {:.1} {}", c.mv.uci(), c.value, c.total, c.nodes);
@@ -469,8 +569,14 @@ fn main() {
         Some(a) => a.as_str(),
         None => "",
     };
+    // `--motor busca|melhorada`, ou um executável com esse final no nome.
+    let program = std::env::args().next().unwrap_or_default();
+    let motor = match args.iter().position(|a| a == "--motor").and_then(|i| args.get(i + 1)) {
+        Some(m) => Motor::parse(m),
+        None => Motor::parse(program.rsplit('-').next().unwrap_or("")),
+    };
     match cmd {
-        "uci" => uci(),
+        "uci" => uci(motor),
         "perft" => {
             let d = number(&args, 4);
             let mut p = fen_arg(if args.len() > 2 { &args[2..] } else { &[] });
@@ -479,9 +585,9 @@ fn main() {
         "lance" => show_move(&args[1..]),
         "partida-1951" => game_1951(),
         "valores" => values(),
-        "sozinha" => self_play(number(&args, 60)),
+        "sozinha" => self_play(number(&args, 60), motor),
         // Chamado por um programa (GUI), sem terminal: fala UCI direto.
-        _ if !io::stdin().is_terminal() => uci(),
+        _ if !io::stdin().is_terminal() => uci(motor),
         _ => {
             let flag = |f: &str| args.iter().any(|a| a == f);
             let fen = args.iter().position(|a| a == "--fen").and_then(|i| args.get(i + 1).cloned());

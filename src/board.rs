@@ -235,9 +235,14 @@ impl Position {
         Ok(p)
     }
 
-    /// FEN sem os contadores: serve para detectar repetição.
+    /// Na repetição só importa um alvo en passant se há uma captura legal.
+    /// A FEN original mantém o alvo mesmo quando o peão está cravado.
     pub fn key(&self) -> String {
-        let f = self.to_fen();
+        let mut p = self.clone();
+        if p.ep.is_some() && !p.legal_moves().iter().any(|m| m.flags & F_EP != 0) {
+            p.ep = None;
+        }
+        let f = p.to_fen();
         f.split_whitespace().take(4).collect::<Vec<_>>().join(" ")
     }
 
@@ -349,6 +354,38 @@ impl Position {
             }
         }
         n
+    }
+
+    /// Casas que uma peça do tipo `k` da cor `c` alcança a partir de `s`, com captura valendo 2,
+    /// sem olhar xeques. A casa do rei adversário não conta.
+    pub fn mobility(&self, s: u8, k: u8, c: u8) -> u32 {
+        let t = tables();
+        let count = |to: u8| match self.sq[to as usize] {
+            0 => 1,
+            q if color(q) != c && kind(q) != KING => 2,
+            _ => 0,
+        };
+        match k {
+            KNIGHT => t.knight[s as usize].iter().map(|&x| count(x)).sum(),
+            KING => t.king[s as usize].iter().map(|&x| if self.attacked(x, c ^ 1) { 0 } else { count(x) }).sum(),
+            _ => {
+                let dirs = match k {
+                    ROOK => 0..4,
+                    BISHOP => 4..8,
+                    _ => 0..8,
+                };
+                let mut n = 0;
+                for d in dirs {
+                    for &x in &t.rays[d][s as usize] {
+                        n += count(x);
+                        if self.sq[x as usize] != 0 {
+                            break;
+                        }
+                    }
+                }
+                n
+            }
+        }
     }
 
     #[inline]

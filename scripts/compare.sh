@@ -15,4 +15,11 @@ check partida-1951
 check valores
 check sozinha 80
 check lance $kiwipete
+check sozinha 40 --motor busca
+check sozinha 60 --motor melhorada
+best() { printf 'uci\nposition fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1\ngo %s\n' "$2" | timeout 20 "$1" uci --motor "$3" | grep bestmove; }
+for motor in fiel busca melhorada; do
+  [ "$(best "$a" 'wtime 5000 btime 5000' $motor)" = "bestmove g6g7" ]
+  echo "mate em 1 com relógio: $motor"
+done
 diff <(printf 'uci\nposition startpos moves e2e4 e7e5\ngo\nquit\n' | "$a") <(printf 'uci\nposition startpos moves e2e4 e7e5\ngo\nquit\n' | "$b") && echo "igual: uci"
