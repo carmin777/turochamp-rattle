@@ -3,6 +3,8 @@ load("//bazel:rules.bzl", "rattle_binary")
 # Provado (o padrão da Rattle) e com todas as otimizações.
 rattle_binary(
     name = "turochamp",
+    # board.rs guarda as tabelas num static OnceLock.
+    const_eval = True,
     o3 = True,
     deps = ["//library/std"],
 )
@@ -10,6 +12,7 @@ rattle_binary(
 # Sem provas: compila rápido, para testar o comportamento antes de provar.
 rattle_binary(
     name = "turochamp_unproved",
+    const_eval = True,
     o3 = True,
     proved = False,
     deps = ["//library/std"],
