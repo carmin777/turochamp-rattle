@@ -416,8 +416,14 @@ impl Position {
     /// As casas que uma peça em `s` alcança na direção `d`, até a primeira ocupada, inclusive.
     #[inline]
     fn reach(&self, t: &Tables, d: usize, s: u8) -> u64 {
+        self.reach_over(t, d, s, self.by_color[0] | self.by_color[1])
+    }
+
+    /// O mesmo, com outras casas ocupadas.
+    #[inline]
+    fn reach_over(&self, t: &Tables, d: usize, s: u8, taken: u64) -> u64 {
         let ray = t.ray_bits[d][s as usize];
-        let hit = ray & (self.by_color[0] | self.by_color[1]);
+        let hit = ray & taken;
         if hit == 0 {
             return ray;
         }
@@ -447,6 +453,52 @@ impl Position {
     /// Quantas peças da cor `by` atacam `s` (sem raios X). `pawns = false` ignora os peões.
     pub fn attackers(&self, s: u8, by: u8, pawns: bool) -> u32 {
         self.attackers_bits(s, by, pawns).count_ones()
+    }
+
+    /// O saldo de material, em décimos, se os dois lados trocarem na casa de destino de `m` sempre com a
+    /// peça mais barata, e cada um puder parar quando quiser. Não olha cravadas.
+    pub fn exchange(&self, m: Move) -> i32 {
+        let t = tables();
+        // O rei vale mais que tudo: só captura se ninguém puder retomar.
+        let worth = |k: u8| if k == KING { 10_000 } else { VALUE[k as usize] };
+        let mut taken = (self.by_color[0] | self.by_color[1]) & !(1u64 << m.from);
+        let mut victim = kind(self.sq[m.to as usize]);
+        if m.flags & F_EP != 0 {
+            victim = PAWN;
+            taken &= !(1u64 << if self.side == WHITE { m.to - 8 } else { m.to + 8 });
+        }
+        let mut gains = [0i32; 32];
+        gains[0] = worth(victim);
+        let mut on = worth(kind(self.sq[m.from as usize]));
+        if m.promo != 0 {
+            on = worth(m.promo);
+            gains[0] += on - worth(PAWN);
+        }
+        let (mut side, mut n) = (self.side ^ 1, 0);
+        while n < 31 {
+            let own = |k: u8| self.by_piece[piece(side, k) as usize] & taken;
+            // Refeito a cada captura, porque uma peça que sai abre caminho para a de trás.
+            let mut b = t.pawn_bits[side as usize][m.to as usize] & own(PAWN)
+                | t.knight_bits[m.to as usize] & own(KNIGHT)
+                | t.king_bits[m.to as usize] & own(KING);
+            for d in 0..8 {
+                let sliders = own(QUEEN) | own(if d < 4 { ROOK } else { BISHOP });
+                if t.ray_bits[d][m.to as usize] & sliders != 0 {
+                    b |= self.reach_over(t, d, m.to, taken) & sliders;
+                }
+            }
+            let Some(k) = (PAWN..=KING).find(|&k| b & own(k) != 0) else { break };
+            n += 1;
+            gains[n] = on - gains[n - 1];
+            on = worth(k);
+            taken &= !(1u64 << (b & own(k)).trailing_zeros());
+            side ^= 1;
+        }
+        while n > 0 {
+            gains[n - 1] = -gains[n].max(-gains[n - 1]);
+            n -= 1;
+        }
+        gains[0]
     }
 
     /// O tipo da peça de menor valor da cor `by` que ataca `s`, na ordem peão, cavalo, bispo, torre, dama, rei.

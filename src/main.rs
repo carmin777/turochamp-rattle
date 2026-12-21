@@ -4,10 +4,10 @@ mod shannon;
 mod turing;
 
 use board::*;
-use moderna::{Eval, Limits};
+use moderna::{Eval, Limits, Memory};
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use turing::{choose, MATE};
 
@@ -194,6 +194,7 @@ fn play(human: u8, fen: Option<String>, ascii: bool, motor: Motor) {
         None => Position::startpos(),
     };
     let start = p.clone();
+    let mut memory = Memory::new();
     let mut hist: Vec<Undo> = Vec::new();
     let mut sans: Vec<String> = Vec::new();
     let mut keys = vec![p.key()];
@@ -290,7 +291,7 @@ fn play(human: u8, fen: Option<String>, ascii: bool, motor: Motor) {
                     q.make(u.mv);
                 }
                 let limits = Limits::parse(&["go", "movetime", "1000"], p.side);
-                let o = motor.think(&p, &seen, limits, &AtomicBool::new(false), &mut |_| {}).expect("sem lances");
+                let o = motor.think(&p, &seen, limits, &mut memory, &AtomicBool::new(false), &mut |_| {}).expect("sem lances");
                 s = san(&mut p, o.mv);
                 mv = o.mv;
                 print!("\r");
@@ -341,10 +342,10 @@ impl Motor {
         }
     }
     /// A escolha de todos, menos o fiel, que responde por `choose`. Shannon também não usa relógio.
-    fn think(&self, p: &Position, keys: &[u64], limits: Limits, stop: &AtomicBool, info: &mut dyn FnMut(&moderna::Outcome)) -> Option<moderna::Outcome> {
+    fn think(&self, p: &Position, keys: &[u64], limits: Limits, memory: &mut Memory, stop: &AtomicBool, info: &mut dyn FnMut(&moderna::Outcome)) -> Option<moderna::Outcome> {
         match self {
-            Motor::Melhorada(w) => moderna::melhorada(p, keys, limits, Eval::Turing(*w), stop, info),
-            Motor::ShannonMelhorada => moderna::melhorada(p, keys, limits, Eval::Shannon, stop, info),
+            Motor::Melhorada(w) => moderna::melhorada(p, keys, limits, Eval::Turing(*w), memory, stop, info),
+            Motor::ShannonMelhorada => moderna::melhorada(p, keys, limits, Eval::Shannon, memory, stop, info),
             Motor::Shannon(kind, seed) => {
                 let o = shannon::choose(p, *kind, *seed)?;
                 info(&o);
@@ -387,6 +388,7 @@ fn uci(motor: Motor) {
     let (mut p, mut keys) = (Position::startpos(), Vec::new());
     let stop = Arc::new(AtomicBool::new(false));
     let mut thinking: Option<JoinHandle<()>> = None;
+    let memory = Arc::new(Mutex::new(Memory::new()));
     let mut infinite = false;
     let finish = |thinking: &mut Option<JoinHandle<()>>, stop: &AtomicBool| {
         stop.store(true, Relaxed);
@@ -407,6 +409,7 @@ fn uci(motor: Motor) {
             Some("isready") => println!("readyok"),
             Some("ucinewgame") => {
                 finish(&mut thinking, &stop);
+                *memory.lock().unwrap() = Memory::new();
                 (p, keys) = (Position::startpos(), Vec::new());
             }
             Some("position") => {
@@ -426,7 +429,7 @@ fn uci(motor: Motor) {
                         None => println!("bestmove 0000"),
                     }
                 } else {
-                    let (p, keys, stop) = (p.clone(), keys.clone(), stop.clone());
+                    let (p, keys, stop, memory) = (p.clone(), keys.clone(), stop.clone(), memory.clone());
                     let limits = Limits::parse(&t, p.side);
                     // Shannon tem profundidade fixa: responde na hora, como o fiel.
                     infinite = t.contains(&"infinite") && !matches!(motor, Motor::Shannon(..));
@@ -441,7 +444,7 @@ fn uci(motor: Motor) {
                             }
                             io::stdout().flush().ok();
                         };
-                        let o = motor.think(&p, &keys, limits, &stop, &mut info);
+                        let o = motor.think(&p, &keys, limits, &mut memory.lock().unwrap(), &stop, &mut info);
                         // Em `go infinite` o UCI só aceita a resposta depois de `stop`.
                         while infinite && !stop.load(Relaxed) {
                             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -595,9 +598,9 @@ fn self_play(n: u32, motor: Motor) {
     let motor = if let Motor::Shannon(kind, _) = motor { Motor::Shannon(kind, 0) } else { motor };
     if motor != Motor::Fiel {
         let limits = Limits { depth: Some(if motor == Motor::Busca { 4 } else { 7 }), ..Default::default() };
-        let (stop, mut keys) = (AtomicBool::new(false), Vec::new());
+        let (stop, mut keys, mut memory) = (AtomicBool::new(false), Vec::new(), Memory::new());
         for _ in 0..n {
-            let Some(o) = motor.think(&p, &keys, limits, &stop, &mut |_| {}) else { break };
+            let Some(o) = motor.think(&p, &keys, limits, &mut memory, &stop, &mut |_| {}) else { break };
             println!("{} {} {}", o.mv.uci(), o.score, o.nodes);
             keys.push(moderna::hash(&p));
             p.make(o.mv);

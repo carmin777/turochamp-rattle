@@ -2,7 +2,7 @@
 //!
 //! - **Busca:** as regras de Turing sem nenhuma mudança (material W/B, lances consideráveis,
 //!   valor posicional só no desempate), com mais lances completos à frente.
-//! - **Melhorada:** busca moderna, e os termos (a)–(g) de Turing entram no fim das linhas,
+//! - **Melhorada:** busca moderna (também usada com a fórmula de Shannon), e os termos (a)–(g) de Turing entram no fim das linhas,
 //!   para os dois lados. É inspirada em Turing, não uma leitura do texto dele.
 
 use crate::board::*;
@@ -293,9 +293,18 @@ pub enum Eval {
     Shannon,
 }
 
+/// As posições já analisadas, guardadas de um lance para o outro.
+pub struct Memory(Vec<Entry<i32>>);
+
+impl Memory {
+    pub fn new() -> Memory {
+        Memory(vec![Entry { key: 0, value: 0, mv: NONE, depth: 0, bound: 255 }; 1 << TT_BITS])
+    }
+}
+
 struct Modern<'a> {
     clock: Clock<'a>,
-    tt: Vec<Entry<i32>>,
+    tt: &'a mut Vec<Entry<i32>>,
     keys: Vec<u64>,
     nodes: u64,
     killers: [[Move; 2]; MAX_PLY + 1],
@@ -400,10 +409,8 @@ impl Modern<'_> {
         for m in moves {
             if !check {
                 let victim = VALUE[if m.flags & F_EP != 0 { PAWN } else { kind(p.sq[m.to as usize]) } as usize];
-                let attacker = VALUE[kind(p.sq[m.from as usize]) as usize];
-                // Captura que nem no melhor caso alcança alpha, ou que entrega peça defendida.
-                if m.promo == 0 && (stand + victim * 20 + 200 <= alpha
-                    || (attacker > victim && p.attacked(m.to, me ^ 1) && kind(p.sq[m.from as usize]) != KING))
+                // Captura que nem no melhor caso alcança alpha, ou que perde material na troca.
+                if m.promo == 0 && (stand + victim * 20 + 200 <= alpha || p.exchange(m) < 0)
                 {
                     continue;
                 }
@@ -463,9 +470,14 @@ impl Modern<'_> {
                 return v;
             }
         }
+        let stand = if check { -INF } else { evaluate(p, self.eval) };
+        // Tão na frente, perto do fim da linha, que o adversário não recupera.
+        if !pv && !check && depth <= 6 && beta.abs() < MATED - 200 && stand - 120 * depth >= beta {
+            return stand;
+        }
         // Passar a vez: se nem assim o adversário melhora, a linha já basta. Exige peças (zugzwang).
         if null && !pv && !check && depth >= 3 && p.sq.iter().any(|&x| x != 0 && color(x) == me && !matches!(kind(x), PAWN | KING))
-            && evaluate(p, self.eval) >= beta
+            && stand >= beta
         {
             let (ep, half) = (p.ep.take(), std::mem::take(&mut p.halfmove));
             p.side ^= 1;
@@ -488,7 +500,8 @@ impl Modern<'_> {
             -if hit && *m == e.mv {
                 1 << 30
             } else if m.is_capture() || m.promo != 0 {
-                (1 << 28) + gain(p, *m)
+                // As trocas que perdem material ficam para o fim.
+                if p.exchange(*m) >= 0 { (1 << 28) + gain(p, *m) } else { gain(p, *m) - (1 << 28) }
             } else if *m == k[0] {
                 1 << 27
             } else if *m == k[1] {
@@ -507,6 +520,13 @@ impl Modern<'_> {
                 continue;
             }
             n += 1;
+            // Perto do fim da linha, os quietos do fim da lista ou longe demais de alpha não são vistos.
+            if !pv && !check && quiet && depth <= 4 && best > 200 - MATED && !p.in_check(p.side)
+                && (n > 4 + 3 * depth * depth || stand + 150 * depth + 100 <= alpha)
+            {
+                p.unmake(u);
+                continue;
+            }
             self.keys.push(hash(p));
             let mut v;
             if n == 1 {
@@ -558,11 +578,11 @@ impl Modern<'_> {
     }
 }
 
-pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, eval: Eval, stop: &AtomicBool, info: &mut dyn FnMut(&Outcome)) -> Option<Outcome> {
+pub fn melhorada(pos: &Position, history: &[u64], limits: Limits, eval: Eval, memory: &mut Memory, stop: &AtomicBool, info: &mut dyn FnMut(&Outcome)) -> Option<Outcome> {
     let mut p = pos.clone();
     let mut s = Modern {
         clock: Clock { start: Instant::now(), limits, stop, out: false, ready: false },
-        tt: vec![Entry { key: 0, value: 0, mv: NONE, depth: 0, bound: 255 }; 1 << TT_BITS],
+        tt: &mut memory.0,
         keys: with_current(history, pos),
         nodes: 0,
         killers: [[NONE; 2]; MAX_PLY + 1],
