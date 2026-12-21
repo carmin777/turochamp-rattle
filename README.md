@@ -24,12 +24,37 @@ regra (e), a defesa de T, B e C exige uma retomada legal, e a de peões só a co
 Ela repete 20 dos 29 lances de Turing na partida publicada. Entre mates forçados, joga o mais rápido:
 é uma convenção nossa, porque o livro só diz que o mate vale 1000.
 
+## Shannon (1950)
+
+O mesmo programa também joga pelas regras de Claude Shannon, em
+["Programming a Computer for Playing Chess"](https://vision.unipv.it/IA1/ProgrammingaComputerforPlayingChess.pdf)
+(*Philosophical Magazine*, ser. 7, vol. 41, n. 314). Shannon não publicou um programa pronto, só a
+fórmula e duas estratégias:
+
+| `--motor` | O que é |
+|---|---|
+| `shannon-a` | Tipo A: todos os lances, dois de cada lado, e para ali, mesmo no meio de uma troca. |
+| `shannon` | Tipo B: segue as linhas de força até a posição ficar estável, de dois a dez lances de cada lado, e examina cada vez menos respostas. |
+
+**Do artigo:** dama 9, torre 5, bispo e cavalo 3, peão 1, rei 200; −0,5 por peão dobrado, atrasado ou
+isolado; +0,1 por lance legal; o teste de estabilidade g(P); o sorteio entre lances quase iguais; e
+ignorar a repetição de posições.
+
+**Escolhas nossas, onde ele não dá números ou definições:** o que é peão atrasado; "quase igual" é até
+0,1; as notas de h(P, M) e a exigência em cada nível; qualquer xeque conta como posição instável; quem
+joga pode recusar as linhas examinadas; afogamento vale 0; entre mates, o mais rápido; e um limite de
+posições por lance, para posições com muitas damas. O livro de aberturas e os termos do apêndice, que
+ele cita sem valores, ficaram de fora. As decisões estão comentadas em `src/shannon.rs`.
+
+Por causa do sorteio, a mesma posição pode ter respostas diferentes. `sozinha` joga sem sorteio.
+
 ## Usar
 
 ```sh
 turochamp                 # jogar no terminal (--pretas, --ascii, --fen FEN)
 turochamp uci             # para uma interface gráfica
 turochamp uci --motor melhorada
+turochamp --motor shannon # jogar contra Shannon
 turochamp lance FEN       # o lance escolhido e os empates
 turochamp partida-1951    # comparar com a partida do livro
 turochamp valores         # comparar com os valores anotados por Turing
@@ -45,6 +70,6 @@ scripts/setup.sh
 scripts/build.sh turochamp
 ```
 
-Um executável com nome terminado em `-busca` ou `-melhorada` já abre nesse motor.
+Um executável com nome terminado em `-busca`, `-melhorada`, `shannon` ou `shannon-a` já abre nesse motor.
 
 Só para jogar, basta o Rust: `rustc --edition 2024 -O src/main.rs -o turochamp`.

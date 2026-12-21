@@ -17,8 +17,11 @@ check sozinha 80
 check lance $kiwipete
 check sozinha 40 --motor busca
 check sozinha 60 --motor melhorada
+check sozinha 60 --motor shannon-a
+check sozinha 60 --motor shannon
+check avaliar $kiwipete
 best() { printf 'uci\nposition fen 7k/8/5KQ1/8/8/8/8/8 w - - 0 1\ngo %s\n' "$2" | timeout 20 "$1" uci --motor "$3" | grep bestmove; }
-for motor in fiel busca melhorada; do
+for motor in fiel busca melhorada shannon-a shannon; do
   [ "$(best "$a" 'wtime 5000 btime 5000' $motor)" = "bestmove g6g7" ]
   echo "mate em 1 com relógio: $motor"
   # Com o relógio zerado ainda tem que ver a dama solta. FEN impossível é recusada, sem cair.

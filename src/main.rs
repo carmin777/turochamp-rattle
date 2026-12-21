@@ -1,5 +1,6 @@
 mod board;
 mod moderna;
+mod shannon;
 mod turing;
 
 use board::*;
@@ -159,8 +160,8 @@ fn game_over(p: &mut Position, keys: &[String]) -> Option<(String, &'static str)
     None
 }
 
-fn pgn(sans: &[String], start_black: bool, first_no: u32, result: &str, human_white: bool) -> String {
-    let (w, b) = if human_white { ("Você", "Turochamp") } else { ("Turochamp", "Você") };
+fn pgn(sans: &[String], engine: &str, start_black: bool, first_no: u32, result: &str, human_white: bool) -> String {
+    let (w, b) = if human_white { ("Você", engine) } else { (engine, "Você") };
     let mut s = format!("[White \"{w}\"]\n[Black \"{b}\"]\n[Result \"{result}\"]\n\n");
     let mut no = first_no;
     let mut white_turn = !start_black;
@@ -197,13 +198,13 @@ fn play(human: u8, fen: Option<String>, ascii: bool, motor: Motor) {
     let mut sans: Vec<String> = Vec::new();
     let mut keys = vec![p.key()];
     let stdin = io::stdin();
-    println!("Turochamp — as regras de xadrez de Alan Turing (1953).");
+    println!("{} — em Rattle.", motor.name());
     println!("Você joga de {}. Lances: e2e4, Nf3, exd5, O-O. Digite 'ajuda' para os comandos.", if human == WHITE { "brancas" } else { "pretas" });
 
     loop {
         draw(&p, human == WHITE, ascii, hist.last().map(|u| u.mv));
         if let Some((msg, res)) = game_over(&mut p, &keys) {
-            println!("{msg}\n\n{}", pgn(&sans, start.side == BLACK, start.fullmove, res, human == WHITE));
+            println!("{msg}\n\n{}", pgn(&sans, motor.name(), start.side == BLACK, start.fullmove, res, human == WHITE));
             return;
         }
         if p.side == human {
@@ -220,7 +221,7 @@ fn play(human: u8, fen: Option<String>, ascii: bool, motor: Motor) {
             match cmd {
                 "" => continue,
                 "sair" | "quit" => {
-                    println!("\n{}", pgn(&sans, start.side == BLACK, start.fullmove, "*", human == WHITE));
+                    println!("\n{}", pgn(&sans, motor.name(), start.side == BLACK, start.fullmove, "*", human == WHITE));
                     return;
                 }
                 "ajuda" | "help" => {
@@ -232,7 +233,7 @@ fn play(human: u8, fen: Option<String>, ascii: bool, motor: Motor) {
                     continue;
                 }
                 "pgn" => {
-                    println!("{}", pgn(&sans, start.side == BLACK, start.fullmove, "*", human == WHITE));
+                    println!("{}", pgn(&sans, motor.name(), start.side == BLACK, start.fullmove, "*", human == WHITE));
                     continue;
                 }
                 "lances" => {
@@ -264,7 +265,7 @@ fn play(human: u8, fen: Option<String>, ascii: bool, motor: Motor) {
                 None => println!("Lance inválido: {cmd}"),
             }
         } else {
-            print!("Turochamp pensando...");
+            print!("Pensando...");
             io::stdout().flush().ok();
             let t = std::time::Instant::now();
             let (s, mv);
@@ -313,20 +314,36 @@ enum Motor {
     Busca,
     /// Busca moderna e valor posicional no fim das linhas; o número é o peso dele.
     Melhorada(i32),
+    /// As regras de Claude Shannon (1950), tipo A ou B, e a semente do sorteio dele.
+    Shannon(shannon::Kind, u64),
 }
 
 impl Motor {
+    /// O nome de um motor, ou de um executável terminado nele (`turochamp-busca`, `shannon-a`).
     fn parse(s: &str) -> Motor {
-        match s {
+        let name = s.rsplit('/').next().unwrap_or("");
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+        if name.ends_with("shannon") || name.ends_with("shannon-b") {
+            return Motor::Shannon(shannon::Kind::B, seed);
+        }
+        if name.ends_with("shannon-a") {
+            return Motor::Shannon(shannon::Kind::A, seed);
+        }
+        match name.rsplit('-').next().unwrap_or("") {
             "busca" => Motor::Busca,
             "melhorada" => Motor::Melhorada(moderna::PESO),
             _ => Motor::Fiel,
         }
     }
-    /// A escolha dos motores novos. O fiel não usa relógio: responde por `choose`.
+    /// A escolha de todos, menos o fiel, que responde por `choose`. Shannon também não usa relógio.
     fn think(&self, p: &Position, keys: &[u64], limits: Limits, stop: &AtomicBool, info: &mut dyn FnMut(&moderna::Outcome)) -> Option<moderna::Outcome> {
         match self {
             Motor::Melhorada(w) => moderna::melhorada(p, keys, limits, *w, stop, info),
+            Motor::Shannon(kind, seed) => {
+                let o = shannon::choose(p, *kind, *seed)?;
+                info(&o);
+                Some(o)
+            }
             _ => moderna::busca(p, keys, limits, stop, info),
         }
     }
@@ -335,7 +352,12 @@ impl Motor {
             Motor::Fiel => "Turochamp (Turing 1953)",
             Motor::Busca => "Turochamp Busca (regras de Turing, mais lances)",
             Motor::Melhorada(_) => "Turochamp Melhorada (inspirada em Turing)",
+            Motor::Shannon(shannon::Kind::A, _) => "Shannon tipo A (1950)",
+            Motor::Shannon(shannon::Kind::B, _) => "Shannon tipo B (1950)",
         }
+    }
+    fn author(&self) -> &'static str {
+        if matches!(self, Motor::Shannon(..)) { "Claude Shannon" } else { "Alan Turing" }
     }
 }
 
@@ -372,7 +394,7 @@ fn uci(motor: Motor) {
         match t.first().copied() {
             Some("uci") => {
                 println!("id name {}", motor.name());
-                println!("id author Alan Turing; implementacao em Rattle");
+                println!("id author {}; implementacao em Rattle", motor.author());
                 println!("uciok");
             }
             Some("isready") => println!("readyok"),
@@ -399,7 +421,8 @@ fn uci(motor: Motor) {
                 } else {
                     let (p, keys, stop) = (p.clone(), keys.clone(), stop.clone());
                     let limits = Limits::parse(&t, p.side);
-                    infinite = t.contains(&"infinite");
+                    // Shannon tem profundidade fixa: responde na hora, como o fiel.
+                    infinite = t.contains(&"infinite") && !matches!(motor, Motor::Shannon(..));
                     thinking = Some(std::thread::spawn(move || {
                         let start = std::time::Instant::now();
                         let mut info = |o: &moderna::Outcome| {
@@ -551,9 +574,18 @@ fn show_move(args: &[String]) {
     }
 }
 
+/// f(P) e g(P) de Shannon para quem joga, com os peões fracos das brancas e das pretas.
+fn shannon_terms(args: &[String]) {
+    let mut p = fen_arg(args);
+    let (w, b) = (shannon::weak_pawns(&p, WHITE), shannon::weak_pawns(&p, BLACK));
+    println!("f {} g {} peoes {w} {b}", shannon::evaluate(&mut p), shannon::unstable(&p) as u8);
+}
+
 /// A engine contra ela mesma, a partir da posição inicial. Serve para comparar compiladores.
 fn self_play(n: u32, motor: Motor) {
     let mut p = Position::startpos();
+    // Sem sorteio, para os dois compiladores jogarem a mesma partida.
+    let motor = if let Motor::Shannon(kind, _) = motor { Motor::Shannon(kind, 0) } else { motor };
     if motor != Motor::Fiel {
         let limits = Limits { depth: Some(if motor == Motor::Busca { 4 } else { 7 }), ..Default::default() };
         let (stop, mut keys) = (AtomicBool::new(false), Vec::new());
@@ -587,11 +619,11 @@ fn main() {
         Some(a) => a.as_str(),
         None => "",
     };
-    // `--motor busca|melhorada`, ou um executável com esse final no nome.
+    // `--motor busca|melhorada|shannon|shannon-a`, ou um executável com esse final no nome.
     let program = std::env::args().next().unwrap_or_default();
     let motor = match args.iter().position(|a| a == "--motor").and_then(|i| args.get(i + 1)) {
         Some(m) => Motor::parse(m),
-        None => Motor::parse(program.rsplit('-').next().unwrap_or("")),
+        None => Motor::parse(&program),
     };
     match cmd {
         "uci" => uci(motor),
@@ -602,6 +634,7 @@ fn main() {
         }
         "lance" => show_move(&args[1..]),
         "partida-1951" => game_1951(),
+        "avaliar" => shannon_terms(&args[1..]),
         "valores" => values(),
         "sozinha" => self_play(number(&args, 60), motor),
         // Chamado por um programa (GUI), sem terminal: fala UCI direto.
