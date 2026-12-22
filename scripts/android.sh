@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Gera as seis engines para Android (64 bits), para usar no DroidFish. Sai em android/.
-# Usa o rustc comum e o NDK (ANDROID_NDK_LATEST_HOME): o código é o mesmo, mas estes não passam pela prova da Rattle.
+# Usa o rustc comum e o NDK (ANDROID_NDK_HOME): o código é o mesmo, mas estes não passam pela prova da Rattle.
 #
 # O DroidFish copia a engine escolhida para "engine.exe", então o nome do arquivo se perde e cada uma
 # leva seu motor fixo. Ele também só refaz a cópia se o tamanho ou a data mudarem: por isso os tamanhos são diferentes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=aarch64-linux-android
-cc="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${target}24-clang"
+ls "$(dirname "$ANDROID_NDK_HOME")"; echo "$ANDROID_NDK_HOME"
+cc="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${target}24-clang"
 rustup target add "$target"
 rm -rf android && mkdir android
 tmp=$(mktemp -d)
