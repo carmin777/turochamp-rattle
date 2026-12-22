@@ -76,6 +76,9 @@ scripts/setup.sh
 scripts/build.sh turochamp
 ```
 
+No Android, `scripts/android.sh` gera uma engine por arquivo para o DroidFish (o Actions guarda em `droidfish-arm64`);
+essas usam o rustc comum e não passam pela prova da Rattle. Copie para a pasta `DroidFish/uci` do celular.
+
 Um executável com nome terminado em `-busca`, `-melhorada`, `shannon`, `shannon-a` ou `shannon-melhorada` já abre nesse motor.
 
 Só para jogar, basta o Rust: `rustc --edition 2024 -O src/main.rs -o turochamp`.

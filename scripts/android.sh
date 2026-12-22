@@ -7,7 +7,6 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 target=aarch64-linux-android
-ls "$(dirname "$ANDROID_NDK_HOME")"; echo "$ANDROID_NDK_HOME"
 cc="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/${target}24-clang"
 rustup target add "$target"
 rm -rf android && mkdir android
