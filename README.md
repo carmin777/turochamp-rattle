@@ -35,7 +35,7 @@ fórmula e duas estratégias:
 |---|---|
 | `shannon-a` | Tipo A: todos os lances, dois de cada lado, e para ali, mesmo no meio de uma troca. |
 | `shannon` | Tipo B: o mesmo, e dali segue capturas, promoções e xeques até a posição ficar estável, no máximo dez lances de cada lado. |
-| `shannon-melhorada` | Inspirada em Shannon, não é leitura do artigo: a busca moderna da `melhorada`, com a fórmula dele no fim das linhas. |
+| `shannon-melhorada` | Inspirada em Shannon, não é leitura do artigo: a busca moderna da `melhorada`, com a fórmula dele no fim das linhas, menos um peso: o peão fraco custa 0,2, não 0,5, porque com busca funda o 0,5 pesava demais. |
 
 **Do artigo:** dama 9, torre 5, bispo e cavalo 3, peão 1, rei 200; −0,5 por peão dobrado, atrasado ou
 isolado; +0,1 por lance legal; o teste de estabilidade g(P); o sorteio entre lances quase iguais; e

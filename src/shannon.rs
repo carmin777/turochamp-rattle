@@ -100,10 +100,11 @@ pub fn evaluate(p: &mut Position) -> i32 {
 }
 
 /// Para a versão melhorada: a mesma f(P), mas a mobilidade conta também os lances que deixariam o
-/// rei em xeque (é mais rápido). Testamos os termos do apêndice com pesos nossos: em 96 partidas, não ajudaram.
+/// rei em xeque (é mais rápido), e o peão fraco custa 0,2 em vez de 0,5. Com a busca funda, o 0,5 fazia a
+/// engine perder coisa maior para não ter peão feio: em 120 partidas, 0,2 ganhou de 0,5 por 84 a 23. Testamos os termos do apêndice com pesos nossos: em 96 partidas, não ajudaram.
 pub fn fast_evaluate(p: &Position) -> i32 {
     let (me, opp) = (p.side, p.side ^ 1);
-    let mut v = 10 * (p.move_count(me) - p.move_count(opp)) - 50 * (weak_pawns(p, me) - weak_pawns(p, opp));
+    let mut v = 10 * (p.move_count(me) - p.move_count(opp)) - 20 * (weak_pawns(p, me) - weak_pawns(p, opp));
     for k in PAWN..KING {
         v += WORTH[k as usize] * (p.pieces(me, k).count_ones() as i32 - p.pieces(opp, k).count_ones() as i32);
     }
